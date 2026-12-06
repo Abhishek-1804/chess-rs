@@ -143,6 +143,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write # to sign the build attestation
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -157,6 +159,13 @@ jobs:
       # and check every download against it.
       - name: Checksums
         run: (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+
+      # A signed record that each file was built here, by this workflow, from this commit.
+      # Anyone can check a download with: gh attestation verify <file> --repo <owner>/<repo>
+      - name: Build attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
 
       - name: Write release notes
         run: |
@@ -195,6 +204,8 @@ jobs:
             done
             echo
             echo "First launch: Windows and macOS warn about apps from unknown developers; see the [README](https://github.com/${GITHUB_REPOSITORY}#download) for the one-time steps."
+            echo
+            echo "Every file has a checksum in \`SHA256SUMS\` and a signed build attestation. To check that a download was built by this project's release workflow: \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`"
             echo
             echo "## What's new"
             echo

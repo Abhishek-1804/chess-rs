@@ -4,6 +4,9 @@
 
 [tools]
 rust = { version = "1.99.1", components = "rustfmt,clippy" }
+# Release tooling: the list of bundled libraries' licences, and the dependency security check.
+"github:EmbarkStudios/cargo-about" = "0.9.3"
+cargo-deny = "0.22.3"
 
 [env]
 CARGO_TERM_COLOR = "always"
@@ -96,8 +99,30 @@ description = "Check formatting"
 run = "cargo fmt --all -- --check"
 
 [tasks.ci]
-description = "Everything CI should run: format check, lint, tests"
-depends = ["fmt:check", "lint", "test"]
+description = "Everything CI should run: format check, lint, tests, dependency checks"
+depends = ["fmt:check", "lint", "test", "deny", "licenses:check"]
+
+[tasks.deny]
+description = "Check the libraries chess-rs uses: known security holes, licences, sources (deny.toml)"
+run = "cargo deny --log-level error check advisories licenses sources"
+
+[tasks.licenses]
+description = "Rewrite THIRD-PARTY-LICENSES.txt (the bundled libraries' licences) after changing dependencies"
+run = "cargo about generate --workspace --locked about.hbs -o THIRD-PARTY-LICENSES.txt 2>/dev/null"
+
+[tasks."licenses:check"]
+description = "Fail if THIRD-PARTY-LICENSES.txt is out of date (run `mise run licenses`)"
+run = '''
+set -e
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+cargo about generate --workspace --locked about.hbs -o "$tmp" 2>/dev/null
+if ! cmp -s "$tmp" THIRD-PARTY-LICENSES.txt; then
+  echo "THIRD-PARTY-LICENSES.txt is out of date: run 'mise run licenses' and commit it." >&2
+  exit 1
+fi
+echo "THIRD-PARTY-LICENSES.txt is up to date."
+'''
 
 [tasks."games:generate"]
 description = "Let the bot play itself to fill your games library, e.g. `mise run games:generate -- --games 6 --depth 4`"

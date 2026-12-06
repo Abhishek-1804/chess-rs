@@ -1,0 +1,34 @@
+# cargo-about: writes THIRD-PARTY-LICENSES.txt, the licences of the libraries built into
+# chess-rs and chess-cli, which ships in every download (scripts/package.sh).
+# `mise run licenses` writes it locally. Where a library offers a choice, the first
+# licence in this list that it offers is used.
+accepted = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSD-1-Clause",
+  "0BSD",
+  "ISC",
+  "Zlib",
+  "BSL-1.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "MIT-0",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "MPL-2.0",
+  "OFL-1.1",
+  "Ubuntu-font-1.0",
+]
+# Only what is built into the downloads: not test or build-time tools.
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+]

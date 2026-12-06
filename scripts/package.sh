@@ -9,6 +9,7 @@
 #
 # Produces, with <v> the workspace version:
 #   Linux    chess-rs-<v>-linux-<arch>.tar.gz   binaries, .desktop file, icon, install.sh
+# Each also has README.txt, LICENSE and THIRD-PARTY-LICENSES.txt (`mise run licenses`).
 #   Windows  chess-rs-<v>-windows-x86_64.zip    chess-rs.exe, chess-cli.exe
 #   macOS    chess-rs-<v>-macos-universal.dmg   chess-rs.app (+ chess-cli)
 # Used by .github/workflows/release.yml and `mise run dist`.
@@ -54,7 +55,8 @@ button. Install it the same way; your games stay where they are. (The app asks
 GitHub for the latest version number on start; --no-update-check turns that off.)
 
 Source, documentation and issues: https://github.com/Abhishek-1804/chess-rs
-Licensed under the MIT licence (see LICENSE).
+Licensed under the MIT licence (see LICENSE). The open-source libraries built into it,
+and their licences, are listed in THIRD-PARTY-LICENSES.txt.
 EOF
 }
 
@@ -66,7 +68,7 @@ case "$target" in
     mkdir -p "$dir"
     install -m755 "$bin_dir/chess-rs" "$bin_dir/chess-cli" "$dir/"
     install -m644 "$assets/icon.png" "$dir/chess-rs.png"
-    install -m644 "$root/LICENSE" "$dir/"
+    install -m644 "$root/LICENSE" "$root/THIRD-PARTY-LICENSES.txt" "$dir/"
     cat >"$dir/chess-rs.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -114,7 +116,7 @@ app launcher (./install.sh --uninstall removes it)." >"$dir/README.txt"
     name="chess-rs-$version-windows-$arch"
     dir="$work/$name"
     mkdir -p "$dir"
-    cp "$bin_dir/chess-rs.exe" "$bin_dir/chess-cli.exe" "$root/LICENSE" "$dir/"
+    cp "$bin_dir/chess-rs.exe" "$bin_dir/chess-cli.exe" "$root/LICENSE" "$root/THIRD-PARTY-LICENSES.txt" "$dir/"
     readme "Start: double-click chess-rs.exe. Windows may say it \"protected your PC\" because
 this download is not code-signed: click \"More info\", then \"Run anyway\"." |
       sed 's/$/\r/' >"$dir/README.txt"
@@ -130,7 +132,7 @@ this download is not code-signed: click \"More info\", then \"Run anyway\"." |
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$bin_dir/chess-rs" "$app/Contents/MacOS/chess-rs"
     cp "$bin_dir/chess-cli" "$stage/chess-cli"
-    cp "$root/LICENSE" "$stage/"
+    cp "$root/LICENSE" "$root/THIRD-PARTY-LICENSES.txt" "$stage/"
     iconset="$work/chess-rs.iconset"
     mkdir -p "$iconset"
     for s in 16 32 128 256 512; do

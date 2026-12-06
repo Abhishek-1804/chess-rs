@@ -112,7 +112,8 @@ fn program(name: &str) -> String {
 
 /// Files that come with a download, deleted when the program runs from the
 /// unpacked download folder (`chess-rs-<version>-<system>`).
-const PACKAGE_FILES: [&str; 5] = ["README.txt", "LICENSE", "install.sh", "chess-rs.desktop", "chess-rs.png"];
+const PACKAGE_FILES: [&str; 6] =
+    ["README.txt", "LICENSE", "THIRD-PARTY-LICENSES.txt", "install.sh", "chess-rs.desktop", "chess-rs.png"];
 
 /// Is `dir` a Cargo build folder (`target/release`)? Then this is a
 /// development build, and the program files are left alone.
@@ -304,7 +305,7 @@ mod tests {
         let root = tmp("linux");
         // The unpacked download, run from where it was unpacked.
         let pkg = root.join("Downloads/chess-rs-0.1.0-linux-x86_64");
-        for f in ["chess-rs", "chess-cli", "README.txt", "LICENSE", "install.sh", "chess-rs.desktop", "chess-rs.png"] {
+        for f in PACKAGE_FILES.iter().chain(&["chess-rs", "chess-cli"]) {
             touch(&pkg.join(f));
         }
         // What install.sh copied, next to someone else's program.
