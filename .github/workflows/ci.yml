@@ -18,6 +18,11 @@ jobs:
   test:
     name: Format, lint, tests (Linux)
     runs-on: ubuntu-latest
+    env:
+      # Replaces target-cpu=native from .cargo/config.toml: the build cache is shared
+      # between runners with different CPUs, and a cached native build can crash on
+      # another one (SIGILL). The same portable baseline as the release builds.
+      RUSTFLAGS: -C target-cpu=x86-64-v2
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (version pinned in mise.toml)
