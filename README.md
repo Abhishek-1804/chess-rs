@@ -14,6 +14,33 @@ See [What's there and what's next](#whats-there-and-whats-next) for how close it
 
 ## Download
 
+### Quick install
+
+One line installs (or updates) chess-rs and `chess-cli` for you only, without admin rights.
+
+**Linux and macOS**, in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Abhishek-1804/chess-rs/main/install.sh | sh
+```
+
+**Windows**, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Abhishek-1804/chess-rs/main/install.ps1 | iex
+```
+
+It downloads the right file from the latest release and checks it against the release's
+published checksums before installing anything. Where it goes:
+
+- **Linux**: `chess-rs` and `chess-cli` in `~/.local/bin`, plus an app-launcher entry.
+- **macOS**: `chess-rs.app` in Applications, `chess-cli` in `~/.local/bin`.
+- **Windows**: `%LOCALAPPDATA%\Programs\chess-rs`, a Start-menu entry, and `chess-cli` on your PATH.
+
+This works from version 0.2.0 on. To read the script first, open the link in a browser.
+
+### Or download it yourself
+
 Get the file for your system from the **[latest release](https://github.com/Abhishek-1804/chess-rs/releases/latest)**:
 
 | System | File | How to start |
@@ -60,10 +87,11 @@ To keep them somewhere else (for example on a USB stick), set the environment va
 
 Open **About chess-rs** at the bottom of the Play tab's side panel and click **Uninstall
 chess-rs…**. The app lists exactly what it will delete, then removes it: the app itself,
-`chess-cli`, the app-menu entry and icon (Linux), your saved games and your settings. Tick
+`chess-cli`, the app-menu or Start-menu entry, your saved games and your settings. Tick
 *Keep my saved games* to keep them. Only files chess-rs put there are deleted; folders go only
 if nothing else is in them. `chess-cli uninstall` does the same from a terminal (it only lists
-what would go until you add `--yes`).
+what would go until you add `--yes`). On Windows, the quick install's PATH entry stays; it does
+nothing once the folder is gone.
 
 ## What's there and what's next
 

@@ -21,6 +21,10 @@ that section into the new version's.
 - **Uninstall button** (under *About chess-rs*): removes the app, `chess-cli`, the menu entry,
   your saved games (unless you keep them) and settings, after showing exactly what will go.
 - A **New game** button next to Undo and Resign.
+- **One-line install**: `curl -fsSL https://raw.githubusercontent.com/Abhishek-1804/chess-rs/main/install.sh | sh`
+  on Linux and macOS, or `irm https://raw.githubusercontent.com/Abhishek-1804/chess-rs/main/install.ps1 | iex`
+  in PowerShell on Windows. Each download is checked against the release's new `SHA256SUMS` file.
+  Uninstall also removes what these installers added.
 
 **For scripts and AI agents:** new `chess-cli time-controls` and `chess-cli uninstall` commands,
 and `chess-cli bot --clock 3+2 --time-left 40` for the bot's move on a clock. Saved games

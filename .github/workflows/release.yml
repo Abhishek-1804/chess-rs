@@ -153,16 +153,37 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The one-line installers (install.sh, install.ps1) find the files through this list
+      # and check every download against it.
+      - name: Checksums
+        run: (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+
       - name: Write release notes
         run: |
           tag=${GITHUB_REF_NAME}
+          raw="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main"
           {
+            echo "## Install"
+            echo
+            echo "Linux and macOS, in a terminal:"
+            echo
+            echo '```sh'
+            echo "curl -fsSL $raw/install.sh | sh"
+            echo '```'
+            echo
+            echo "Windows, in PowerShell:"
+            echo
+            echo '```powershell'
+            echo "irm $raw/install.ps1 | iex"
+            echo '```'
+            echo
             echo "## Download"
             echo
             echo "| System | File |"
             echo "|---|---|"
             for f in dist/*; do
               n=$(basename "$f")
+              [ "$n" = SHA256SUMS ] && continue
               case "$n" in
                 *windows*) s="Windows 10/11 (64-bit)" ;;
                 *macos*) s="macOS 11+ (Apple Silicon and Intel)" ;;

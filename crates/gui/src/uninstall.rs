@@ -1,5 +1,6 @@
 //! Removing chess-rs from this computer: the program and chess-cli, the
-//! app-menu entry and icon on Linux, saved games and settings.
+//! app-menu entry and icon on Linux, what the one-line installers added
+//! (Start-menu entry on Windows, the copies on macOS), saved games and settings.
 //!
 //! [`plan`] works out what to delete without touching anything (so it can be
 //! shown first and tested); [`run`] deletes it. Only files chess-rs put there
@@ -18,6 +19,9 @@ pub struct DataFiles {
     /// (`$XDG_DATA_HOME`, usually `~/.local/share`), where `install.sh` put the
     /// app-menu entry and icon.
     pub share_dir: Option<PathBuf>,
+    /// Where the one-line installers (`install.sh`, `install.ps1` at the top
+    /// of the repository) may have put things. Missing ones are skipped.
+    pub installed: Vec<PathBuf>,
 }
 
 impl DataFiles {
@@ -27,7 +31,31 @@ impl DataFiles {
             games_dir: Some(crate::default_games_dir()),
             settings: Some(crate::settings::default_settings_path()),
             share_dir: linux_share_dir(),
+            installed: installer_files(),
         }
+    }
+}
+
+/// What the one-line installers add outside the program's own folder:
+/// on macOS chess-rs.app (in /Applications or ~/Applications) and chess-cli in
+/// ~/.local/bin; on Windows the Start-menu entry. (On Linux the installer is
+/// the package's `install.sh`, found through the app-menu entry instead.)
+pub fn installer_files() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        let mut v = vec![PathBuf::from("/Applications/chess-rs.app")];
+        if let Some(home) = home {
+            v.push(home.join("Applications/chess-rs.app"));
+            v.push(home.join(".local/bin/chess-cli"));
+        }
+        v
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs\chess-rs.lnk"))
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
     }
 }
 
@@ -130,6 +158,18 @@ pub fn plan(exe: &Path, data: &DataFiles, keep_games: bool) -> Plan {
                 add_file(&mut plan, dir.join(name));
             }
             plan.dirs.push(dir.clone());
+        }
+    }
+
+    // ---- what the one-line installers added ----
+    for p in &data.installed {
+        if p.extension().is_some_and(|e| e == "app") {
+            let p = p.canonicalize().unwrap_or_else(|_| p.clone());
+            if p.join("Contents/MacOS").is_dir() && plan.bundle.is_none() {
+                plan.bundle = Some(p);
+            }
+        } else {
+            add_file(&mut plan, p.clone());
         }
     }
 
@@ -290,6 +330,7 @@ mod tests {
             games_dir: Some(data.join("games")),
             settings: Some(data.join("settings.json")),
             share_dir: Some(share.clone()),
+            installed: Vec::new(),
         };
 
         let p = plan(&pkg.join("chess-rs"), &files, false);
@@ -321,7 +362,7 @@ mod tests {
         let data = root.join("chess-rs");
         touch(&data.join("games/a.pgn"));
         touch(&data.join("games/notes.txt"));
-        let files = DataFiles { games_dir: Some(data.join("games")), settings: None, share_dir: None };
+        let files = DataFiles { games_dir: Some(data.join("games")), ..DataFiles::default() };
         let p = plan(&root.join("elsewhere/chess-rs"), &files, false);
         assert_eq!(p.games, 1);
         run(&p);
@@ -349,6 +390,29 @@ mod tests {
         run(&p);
         assert!(!app.exists() && !root.join("Applications/chess-cli").exists());
         assert!(root.join("Applications").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_the_one_line_installers_added() {
+        // macOS: chess-cli in ~/.local/bin is the one running; the app is in Applications.
+        let root = tmp("installer");
+        let app = root.join("Applications/chess-rs.app");
+        touch(&app.join("Contents/MacOS/chess-rs"));
+        let bin = root.join(".local/bin");
+        touch(&bin.join("chess-cli"));
+        touch(&bin.join("other-tool"));
+        let menu = root.join("Start Menu/Programs/chess-rs.lnk");
+        touch(&menu);
+        let files = DataFiles {
+            installed: vec![app.clone(), root.join("elsewhere/chess-rs.app"), bin.join("chess-cli"), menu.clone()],
+            ..DataFiles::default()
+        };
+        let p = plan(&bin.join("chess-cli"), &files, false);
+        assert_eq!(p.bundle, Some(app.canonicalize().unwrap()), "{p:?}");
+        run(&p);
+        assert!(!app.exists() && !bin.join("chess-cli").exists() && !menu.exists());
+        assert!(bin.join("other-tool").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

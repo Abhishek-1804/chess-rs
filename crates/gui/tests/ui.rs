@@ -34,6 +34,7 @@ fn cfg() -> AppConfig {
         time_control: None,
         program: None,
         share_dir: None,
+        installed: Vec::new(),
     }
 }
 

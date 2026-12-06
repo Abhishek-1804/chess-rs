@@ -142,6 +142,8 @@ pub struct AppConfig {
     pub program: Option<PathBuf>,
     /// Linux: the folder with the app-menu entry and icon, for Uninstall.
     pub share_dir: Option<PathBuf>,
+    /// What the one-line installers added elsewhere, for Uninstall.
+    pub installed: Vec<PathBuf>,
 }
 
 impl Default for AppConfig {
@@ -163,6 +165,7 @@ impl Default for AppConfig {
             time_control: None,
             program: None,
             share_dir: uninstall::linux_share_dir(),
+            installed: uninstall::installer_files(),
         }
     }
 }
@@ -298,6 +301,7 @@ pub struct ChessApp {
     sounds_for_run_only: bool,
     program: Option<PathBuf>,
     share_dir: Option<PathBuf>,
+    installed: Vec<PathBuf>,
     pub uninstall: Option<UninstallDialog>,
 }
 
@@ -422,6 +426,7 @@ impl ChessApp {
             sounds_for_run_only: !cfg.sounds,
             program: cfg.program.clone(),
             share_dir: cfg.share_dir.clone(),
+            installed: cfg.installed.clone(),
             uninstall: None,
         };
         app.board.animate = app.saved_settings.animate;
@@ -1683,6 +1688,7 @@ impl ChessApp {
             games_dir: self.library.as_ref().map(|l| l.dir().to_path_buf()),
             settings: self.settings_path.clone(),
             share_dir: self.share_dir.clone(),
+            installed: self.installed.clone(),
         };
         uninstall::plan(&exe, &data, keep_games)
     }
