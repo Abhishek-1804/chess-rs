@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use chess_rs::library::GameLibrary;
 use chess_rs::selfplay::{SelfPlay, generate};
-use chess_rs::{AppConfig, ChessApp, Mode, SidePick, default_games_dir};
+use chess_rs::{AppConfig, ChessApp, Mode, SidePick, Tab, default_games_dir};
 
 const USAGE: &str = "\
 chess-rs — play chess against a multi-threaded alpha-beta engine
@@ -75,11 +75,20 @@ fn parse_args() -> Result<AppConfig, String> {
                     return Err(format!("depth must be between 1 and {}", chess_rs::app::MAX_DEPTH));
                 }
             }
-            "-c" | "--color" => cfg.side = SidePick::parse(&val("--color")?)?,
-            "-m" | "--mode" => cfg.mode = Mode::parse(&val("--mode")?)?,
+            "-c" | "--color" => {
+                cfg.side = SidePick::parse(&val("--color")?)?;
+                cfg.start_tab = Tab::Play;
+            }
+            "-m" | "--mode" => {
+                cfg.mode = Mode::parse(&val("--mode")?)?;
+                cfg.start_tab = Tab::Play;
+            }
             "-t" | "--threads" => cfg.threads = val("--threads")?.parse().map_err(|_| "threads must be a number")?,
             "--hash" => cfg.hash_mb = val("--hash")?.parse().map_err(|_| "hash must be a number (MiB)")?,
-            "--fen" => cfg.fen = Some(val("--fen")?),
+            "--fen" => {
+                cfg.fen = Some(val("--fen")?);
+                cfg.start_tab = Tab::Play;
+            }
             "--clock" => {
                 let v = val("--clock")?;
                 cfg.time_control = Some(match v.to_lowercase().as_str() {

@@ -11,6 +11,9 @@ that section into the new version's.
 
 ## 0.2.0 - 2026-12-06
 
+- **Home screen**: the app opens with one big link each to play the bot, play a friend online,
+  play two players, watch the bot, review a game or open your saved games, and a
+  **Continue your game** link when one is in progress.
 - **Clocks**: one click for Blitz (3 min, 3 | 2, 5 min, 5 | 3) or Rapid (10 min, 10 | 5,
   15 | 10, 30 min), or set your own. Run out of time and you lose (unless the other side can't
   checkmate). The bot plays to its clock too, and online games use the host's clock.
@@ -27,6 +30,11 @@ that section into the new version's.
   on Linux and macOS, or `irm https://raw.githubusercontent.com/Abhishek-1804/chess-rs/main/install.ps1 | iex`
   in PowerShell on Windows. Each download is checked against the release's new `SHA256SUMS` file.
   Uninstall also removes what these installers added.
+- **Safer downloads**: every release file now has a signed build attestation (check it with
+  `gh attestation verify <file> --repo Abhishek-1804/chess-rs`), and each download includes
+  `THIRD-PARTY-LICENSES.txt`, the licences of the open-source libraries built into chess-rs.
+  Two of those libraries were updated for security fixes. To report a security problem, see
+  `SECURITY.md`.
 
 **For scripts and AI agents:** new `chess-cli time-controls` and `chess-cli uninstall` commands,
 and `chess-cli bot --clock 3+2 --time-left 40` for the bot's move on a clock. Saved games

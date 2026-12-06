@@ -56,7 +56,20 @@ by a paid developer certificate:
 - **macOS**: "Apple could not verify chess-rs". Open **System Settings → Privacy & Security**,
   scroll down and click **Open Anyway**.
 
-Each download also includes `chess-cli`, the command-line tool (see [below](#command-line-tool-chess-cli)).
+Each download also includes `chess-cli`, the command-line tool (see [below](#command-line-tool-chess-cli)),
+and `THIRD-PARTY-LICENSES.txt`, the open-source libraries built into chess-rs and their licences.
+
+### Checking a download
+
+Every release lists each file's checksum in `SHA256SUMS` (the quick installers check it for you)
+and has a signed build attestation, which proves a file was built by this project's release
+workflow on GitHub from the published source. With the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify chess-rs-0.2.0-linux-x86_64.tar.gz --repo Abhishek-1804/chess-rs
+```
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ### Updates
 
@@ -121,6 +134,11 @@ nothing once the folder is gone.
 | 🧪 | Free analysis board with a live evaluation bar | Planned |
 
 ## Playing
+
+The app opens on **Home**: one big link each to play the bot, play a friend online, play two
+players on one computer, watch the bot, review a game or open your saved games, plus
+**Continue your game** when one is in progress. Start-up options such as `--mode` open the
+board directly.
 
 The board sits between two player bars: each shows who plays that side (with the bot's
 estimated rating), the pieces they have captured, their material lead, and whose turn it is.
@@ -467,7 +485,9 @@ On Intel/AMD, local builds are tuned for your own CPU (`target-cpu=native` in
 | `mise run test:gui` | GUI tests; screenshots land in `target/tmp/ui-screenshots/` |
 | `mise run test:deep` | Deep perft validation (tens of billions of nodes) |
 | `mise run test:online` | A full game between two players over the real internet (needs network access) |
-| `mise run ci` | Format check + clippy (warnings are errors) + tests |
+| `mise run ci` | Format check + clippy (warnings are errors) + tests + dependency checks |
+| `mise run deny` | Check the libraries for known security problems, licences and sources |
+| `mise run licenses` | Rewrite `THIRD-PARTY-LICENSES.txt` after changing dependencies |
 | `mise run dist` | Build the portable download for this computer into `dist/` |
 | `mise run version -- 0.2.0` | Set the project's version (semver) |
 | `mise run changelog` | Preview the release notes for the next release |
@@ -486,6 +506,10 @@ GitHub Actions does the building ([`.github/workflows/`](.github/workflows)):
 
 - **CI** runs on every push and pull request: format check, clippy, the full test suite on Linux,
   and a compile check on Windows and macOS.
+- **Dependencies** runs on every push and once a week: known security problems in the libraries
+  chess-rs uses ([`cargo-deny`](deny.toml)), their licences, and that
+  [`THIRD-PARTY-LICENSES.txt`](THIRD-PARTY-LICENSES.txt) is up to date. After changing
+  dependencies, `mise run licenses` rewrites it.
 - **Release** builds Linux (x86-64, ARM64), Windows and a universal macOS app. Builds use a
   portable CPU baseline (`x86-64-v2`) instead of `native`, about 7% slower but they run on any 64-bit PC.
 
@@ -501,8 +525,8 @@ To ship a version:
    sets the version and turns *Unreleased* into that version's section. Commit, then
    `git tag v<version>` and push the tag. The workflow refuses a tag that isn't a semver version,
    doesn't match `Cargo.toml` or has no notes in `CHANGELOG.md`.
-4. **Publish.** The workflow creates a **draft** release with the downloads and the notes from
-   `CHANGELOG.md`.
+4. **Publish.** The workflow creates a **draft** release with the downloads, `SHA256SUMS`, a
+   signed build attestation for every file, and the notes from `CHANGELOG.md`.
    Open it on GitHub, read it over, and click *Publish release*.
 
 ### Version numbers

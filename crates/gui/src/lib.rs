@@ -16,7 +16,7 @@ pub mod uninstall;
 pub mod update;
 pub mod worker;
 
-pub use app::{AppConfig, ChessApp, Mode, SidePick, Tab};
+pub use app::{AppConfig, ChessApp, HomeLink, Mode, SidePick, Tab};
 
 use std::path::PathBuf;
 

@@ -1,6 +1,7 @@
 //! Application state and UI.
 
 mod games_ui;
+mod home_ui;
 mod online_ui;
 mod review_ui;
 
@@ -19,6 +20,8 @@ use chess_engine::{
     Color, Game, GameResult, Move, Piece, PieceType, Position, SearchInfo, SearchResult, Square, default_threads,
 };
 use egui::{Align, Color32, Key, Layout, Margin, RichText, Sense, Ui, vec2};
+
+pub use home_ui::HomeLink;
 
 use crate::board::{self, BoardState, BoardView, PROMOTION_CHOICES};
 use crate::clock::{self, Clock, TimeControl};
@@ -102,6 +105,8 @@ pub fn resolve_side(pick: SidePick) -> Color {
 /// Top-level screens.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Tab {
+    /// The first screen: big links to everything.
+    Home,
     Play,
     Games,
     Review,
@@ -144,6 +149,8 @@ pub struct AppConfig {
     pub share_dir: Option<PathBuf>,
     /// What the one-line installers added elsewhere, for Uninstall.
     pub installed: Vec<PathBuf>,
+    /// The screen shown first.
+    pub start_tab: Tab,
 }
 
 impl Default for AppConfig {
@@ -166,6 +173,7 @@ impl Default for AppConfig {
             program: None,
             share_dir: uninstall::linux_share_dir(),
             installed: uninstall::installer_files(),
+            start_tab: Tab::Home,
         }
     }
 }
@@ -391,7 +399,7 @@ impl ChessApp {
             end_sounded: false,
             last_sound: None,
             bot_moves: 0,
-            tab: Tab::Play,
+            tab: cfg.start_tab,
             review: None,
             review_depth: cfg.review_depth.clamp(1, MAX_DEPTH),
             reviewer,
@@ -1086,6 +1094,11 @@ impl ChessApp {
                     .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::same(12)))
                     .show(ui, |ui| self.board_area(ui));
             }
+            Tab::Home => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::same(16)))
+                    .show(ui, |ui| self.home_tab(ui));
+            }
             Tab::Games => {
                 egui::CentralPanel::default().show(ui, |ui| self.games_tab(ui));
             }
@@ -1141,7 +1154,9 @@ impl ChessApp {
             ui.label(RichText::new("chess-rs").size(19.0).strong().color(INK));
             ui.add_space(8.0);
             let before = self.tab;
-            for (tab, name) in [(Tab::Play, "Play"), (Tab::Games, "Games"), (Tab::Review, "Game Review")] {
+            for (tab, name) in
+                [(Tab::Home, "Home"), (Tab::Play, "Play"), (Tab::Games, "Games"), (Tab::Review, "Game Review")]
+            {
                 let on = self.tab == tab;
                 let text = RichText::new(name).size(16.0).color(if on { INK } else { MUTED });
                 let resp = ui.add(

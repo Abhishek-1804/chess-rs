@@ -10,7 +10,7 @@ use chess_engine::{Color, GameResult, PieceType, Position};
 use chess_rs::app::OnlineState;
 use chess_rs::online::Network;
 use chess_rs::worker::Purpose;
-use chess_rs::{AppConfig, ChessApp, Mode, SidePick};
+use chess_rs::{AppConfig, ChessApp, HomeLink, Mode, SidePick, Tab};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -35,6 +35,7 @@ fn cfg() -> AppConfig {
         program: None,
         share_dir: None,
         installed: Vec::new(),
+        start_tab: Tab::Play,
     }
 }
 
@@ -1122,4 +1123,42 @@ fn uninstall_removes_the_app_games_and_settings() {
     h.step();
     assert!(!data.exists());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn home_screen_links_to_everything() {
+    let dir = temp_games_dir("home");
+    let mut h = harness_with(AppConfig { start_tab: Tab::Home, games_dir: Some(dir.clone()), ..cfg() }, true);
+    assert_eq!(app(&h).tab, Tab::Home, "the app opens on Home");
+    for label in
+        ["Play the bot", "Play a friend online", "Two players", "Watch the bot", "Review a game", "Saved games"]
+    {
+        h.get_by_label(label);
+    }
+    assert!(h.query_by_label("Continue your game").is_none(), "nothing to continue yet");
+    h.render().unwrap().save(shots_dir().join("12-home.png")).unwrap();
+
+    click_button(&mut h, "Two players");
+    assert_eq!((app(&h).tab, app(&h).mode), (Tab::Play, Mode::HumanVsHuman));
+    play_san(&mut h, &["e4"]);
+    app_mut(&mut h).tab = Tab::Home;
+    h.step();
+    click_button(&mut h, "Continue your game");
+    assert_eq!((app(&h).tab, app(&h).game.san_moves()), (Tab::Play, &["e4".to_string()][..]));
+
+    // The same kind of game carries on; another kind starts a new one.
+    app_mut(&mut h).tab = Tab::Home;
+    h.step();
+    click_button(&mut h, "Two players");
+    assert_eq!(app(&h).game.ply_count(), 1);
+    app_mut(&mut h).tab = Tab::Home;
+    h.step();
+    click_button(&mut h, "Play the bot");
+    assert_eq!((app(&h).mode, app(&h).game.ply_count()), (Mode::HumanVsBot, 0));
+
+    app_mut(&mut h).open_link(HomeLink::Games);
+    assert_eq!(app(&h).tab, Tab::Games);
+    app_mut(&mut h).open_link(HomeLink::Review);
+    assert_eq!(app(&h).tab, Tab::Review);
+    let _ = std::fs::remove_dir_all(&dir);
 }
