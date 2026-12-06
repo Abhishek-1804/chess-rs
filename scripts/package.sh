@@ -36,10 +36,15 @@ No account, no browser, no server.
 
 $1
 
-Your saved games (small PGN text files) are the only thing chess-rs stores:
+Your saved games (small PGN text files) are kept in:
   Linux    ~/.local/share/chess-rs/games
   macOS    ~/Library/Application Support/chess-rs/games
   Windows  %APPDATA%\\chess-rs\\data\\games
+(plus a small settings.json beside that folder, with your board options and clock).
+
+To uninstall: in the app, open "About chess-rs" at the bottom of the side panel and
+click "Uninstall chess-rs...". It shows what it will delete, then removes the app,
+chess-cli and your games and settings (you can keep the games).
 
 chess-cli is the command-line tool for scripts and AI agents (play, rules, review, analysis, JSON):
 run "chess-cli help" in a terminal.

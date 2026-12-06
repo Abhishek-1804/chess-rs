@@ -248,6 +248,7 @@ impl ChessApp {
                             images: &self.images,
                             arrows: &arrows,
                             badge,
+                            premove: None,
                         };
                         board::board_ui(ui, &mut self.board, &view, size);
                         self.board.rect

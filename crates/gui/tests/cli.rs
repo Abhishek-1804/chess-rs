@@ -64,6 +64,9 @@ fn help_lists_every_command() {
             "uci",
             "perft",
             "bench",
+            "time-controls",
+            "uninstall",
+            "--clock",
             "--json",
             "EXAMPLES",
         ] {
@@ -414,4 +417,70 @@ fn version_is_reported_without_touching_the_network() {
     assert_eq!((v["checked"].as_bool(), v["update_available"].as_bool()), (Some(false), Some(false)));
     let o = cli(&["--version"]);
     assert_eq!(stdout(&o).trim(), concat!("chess-rs ", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn time_controls_and_the_bot_on_a_clock() {
+    let v = json(&["time-controls"]);
+    let codes: Vec<&str> = v["presets"].as_array().unwrap().iter().map(|p| p["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, ["3+0", "3+2", "5+0", "5+3", "10+0", "10+5", "15+10", "30+0"]);
+    assert_eq!(v["presets"][1]["category"], "Blitz");
+    assert_eq!(v["presets"][7]["category"], "Rapid");
+    assert_eq!(v["presets"][1]["increment_seconds"], 2);
+
+    // With 3 seconds left the bot moves fast, however deep it may search.
+    let v = json(&["bot", "--moves", "e4 e5", "--depth", "40", "--clock", "3+2", "--time-left", "3", "--threads", "1"]);
+    let budget = v["time_budget_ms"].as_u64().unwrap();
+    assert!(budget <= 1000, "{budget}");
+    assert!(v["time_ms"].as_u64().unwrap() < budget + 500, "{v}");
+    assert!(v["reached_depth"].as_u64().unwrap() < 40);
+    let v = json(&["bot", "--moves", "e4", "--depth", "2", "--threads", "1"]);
+    assert!(v["time_budget_ms"].is_null());
+
+    for (args, msg) in [
+        (&["bot", "--time-left", "5"][..], "--time-left goes with --clock"),
+        (&["bot", "--clock", "3+x"], "--clock"),
+        (&["bot", "--clock", "3+2", "--time-left", "0"], "more than 0"),
+    ] {
+        let v = json(args);
+        assert!(v["error"].as_str().unwrap().contains(msg), "{args:?}: {v}");
+    }
+}
+
+#[test]
+fn uninstall_lists_first_and_deletes_with_yes() {
+    let dir = tmp("uninstall");
+    let data = dir.join("data");
+    std::fs::create_dir_all(data.join("games")).unwrap();
+    std::fs::write(data.join("games/a.pgn"), FOOLS_MATE).unwrap();
+    std::fs::write(data.join("games/notes.txt"), "mine").unwrap();
+    std::fs::write(data.join("settings.json"), "{}").unwrap();
+    let run = |args: &[&str]| {
+        let mut all = vec!["uninstall", "--json"];
+        all.extend(args);
+        let o = Command::new(env!("CARGO_BIN_EXE_chess-cli"))
+            .args(&all)
+            .env("CHESS_RS_DATA_DIR", &data)
+            .env("XDG_DATA_HOME", dir.join("share"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        serde_json::from_str::<serde_json::Value>(&stdout(&o)).unwrap()
+    };
+    let v = run(&[]);
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["saved_games"], 1);
+    // The test binary is a development build: the program stays.
+    assert!(v["note"].as_str().unwrap().contains("development build"), "{v}");
+    let files: Vec<&str> = v["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(data.join("games/a.pgn").exists(), "a dry run deletes nothing");
+    assert_eq!(run(&["--keep-games"])["saved_games"], 0);
+
+    let v = run(&["--yes"]);
+    assert_eq!(v["dry_run"], false);
+    assert!(v["failed"].as_array().unwrap().is_empty(), "{v}");
+    assert!(!data.join("games/a.pgn").exists() && !data.join("settings.json").exists());
+    assert!(data.join("games/notes.txt").exists(), "only chess-rs files go");
+    let _ = std::fs::remove_dir_all(&dir);
 }

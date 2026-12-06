@@ -26,9 +26,11 @@ OPTIONS:
   -t, --threads <N>    Search threads                              [default: all cores]
       --hash <MB>      Transposition table size in MiB             [default: 1024]
       --fen <FEN>      Start from a custom position
+      --clock <TC>     Play with a clock: minutes+seconds per move, e.g. 3+2, 10, 15+10;
+                       or off for none                  [default: your last choice]
       --games-dir <P>  Where games are saved    [default: see SAVED GAMES below]
       --no-games       Do not save games
-      --no-sounds      Start with move sounds off
+      --no-sounds      Start with move sounds off (this run only)
       --no-update-check  Don't ask GitHub whether a newer version is out
                        (or set CHESS_RS_NO_UPDATE_CHECK=1)
       --review-depth <N>  Search depth for Game Review (1-40)   [default: 14]
@@ -48,11 +50,14 @@ SAVED GAMES:
     macOS    ~/Library/Application Support/chess-rs/games
     Windows  %APPDATA%\\chess-rs\\data\\games
   Set CHESS_RS_DATA_DIR=<folder> to use <folder>/games instead.
+  Your preferences (board options, clock) are kept in settings.json next to
+  the games folder.
 ";
 
 fn parse_args() -> Result<AppConfig, String> {
     let mut cfg = AppConfig {
         games_dir: Some(default_games_dir()),
+        settings: Some(chess_rs::settings::default_settings_path()),
         check_updates: !chess_rs::update::disabled_by_env(),
         ..AppConfig::default()
     };
@@ -75,6 +80,13 @@ fn parse_args() -> Result<AppConfig, String> {
             "-t" | "--threads" => cfg.threads = val("--threads")?.parse().map_err(|_| "threads must be a number")?,
             "--hash" => cfg.hash_mb = val("--hash")?.parse().map_err(|_| "hash must be a number (MiB)")?,
             "--fen" => cfg.fen = Some(val("--fen")?),
+            "--clock" => {
+                let v = val("--clock")?;
+                cfg.time_control = Some(match v.to_lowercase().as_str() {
+                    "off" | "none" | "no" => None,
+                    _ => Some(chess_rs::clock::TimeControl::parse(&v).map_err(|e| format!("--clock: {e}"))?),
+                });
+            }
             "--games-dir" => cfg.games_dir = Some(val("--games-dir")?.into()),
             "--no-games" => cfg.games_dir = None,
             "--no-sounds" => cfg.sounds = false,

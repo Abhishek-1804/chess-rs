@@ -2,14 +2,17 @@
 
 pub mod app;
 pub mod board;
+pub mod clock;
 pub mod library;
 pub mod online;
 pub mod online_cli;
 pub mod pieces;
 pub mod review_worker;
 pub mod selfplay;
+pub mod settings;
 pub mod sound;
 pub mod theme;
+pub mod uninstall;
 pub mod update;
 pub mod worker;
 
@@ -22,19 +25,24 @@ use std::path::PathBuf;
 /// their games next to the code.
 pub const DATA_DIR_ENV: &str = "CHESS_RS_DATA_DIR";
 
-/// Default folder for saved games: `$CHESS_RS_DATA_DIR/games` if set, otherwise the
-/// operating system's per-user data folder:
-/// Linux `~/.local/share/chess-rs/games`, macOS `~/Library/Application Support/chess-rs/games`,
-/// Windows `%APPDATA%\chess-rs\data\games`.
-pub fn default_games_dir() -> PathBuf {
+/// The folder chess-rs keeps its files in (`games/` and `settings.json`):
+/// `$CHESS_RS_DATA_DIR` if set, otherwise the operating system's per-user data folder:
+/// Linux `~/.local/share/chess-rs`, macOS `~/Library/Application Support/chess-rs`,
+/// Windows `%APPDATA%\chess-rs\data`.
+pub fn default_data_dir() -> PathBuf {
     if let Some(root) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
-        return PathBuf::from(root).join("games");
+        return PathBuf::from(root);
     }
     match directories::ProjectDirs::from("", "", "chess-rs") {
-        Some(d) => d.data_dir().join("games"),
+        Some(d) => d.data_dir().to_path_buf(),
         // No home directory at all (rare: some sandboxes); use the working directory.
-        None => PathBuf::from("games"),
+        None => PathBuf::from("."),
     }
+}
+
+/// Default folder for saved games: `games/` in [`default_data_dir`].
+pub fn default_games_dir() -> PathBuf {
+    default_data_dir().join("games")
 }
 
 /// A small fast random number generator (splitmix64), for picking openings.

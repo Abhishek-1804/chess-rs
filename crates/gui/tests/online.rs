@@ -16,7 +16,7 @@ fn next(h: &OnlineHandle) -> NetEvent {
 
 /// Host and join, returning both handles once the game has started.
 fn connect(network: Network, joiner: Color) -> (OnlineHandle, OnlineHandle) {
-    let host = OnlineHandle::host(network.clone(), joiner, START_FEN.into(), || {});
+    let host = OnlineHandle::host(network.clone(), joiner, START_FEN.into(), None, || {});
     if matches!(network, Network::Public) {
         assert_eq!(next(&host), NetEvent::Waiting);
     }
@@ -61,9 +61,9 @@ fn play_game(white: &OnlineHandle, black: &OnlineHandle, moves: &[&str]) -> (Gam
         };
         let m = parse_move(mover_game.position(), san).unwrap();
         mover_game.play(m).unwrap();
-        mover.send(NetCmd::Move { ply, uci: m.to_uci() });
+        mover.send(NetCmd::Move { ply, uci: m.to_uci(), left_ms: None });
         match next(other) {
-            NetEvent::Move { ply: p, uci } => {
+            NetEvent::Move { ply: p, uci, .. } => {
                 let got = apply_remote_move(other_game, other_color, p, &uci).unwrap();
                 assert_eq!(got, m);
             }

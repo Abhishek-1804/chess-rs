@@ -21,12 +21,15 @@ use chess_engine::{
 use egui::{Align, Color32, Key, Layout, Margin, RichText, Sense, Ui, vec2};
 
 use crate::board::{self, BoardState, BoardView, PROMOTION_CHOICES};
+use crate::clock::{self, Clock, TimeControl};
 use crate::library::{GameLibrary, SavedGame};
-use crate::online::{Network, OnlineHandle};
+use crate::online::{NetCmd, Network, OnlineHandle};
 use crate::pieces::PieceImages;
 use crate::review_worker::ReviewHandle;
+use crate::settings::Settings;
 use crate::sound::{Sound, SoundPlayer};
 use crate::theme::{self, ACCENT, ACCENT_DIM, INK, MUTED, RAISED};
+use crate::uninstall::{self, DataFiles};
 use crate::update::Release;
 use crate::worker::{EngineConfig, EngineHandle, Purpose, Request, Response, SearchJob};
 
@@ -131,6 +134,14 @@ pub struct AppConfig {
     pub sounds: bool,
     /// Ask GitHub once, on start, whether a newer version is out.
     pub check_updates: bool,
+    /// Where preferences are kept between runs (`None` = not kept).
+    pub settings: Option<PathBuf>,
+    /// Start with this clock (overrides the saved setting); `Some(None)` = no clock.
+    pub time_control: Option<Option<TimeControl>>,
+    /// The program Uninstall removes (`None` = the running one).
+    pub program: Option<PathBuf>,
+    /// Linux: the folder with the app-menu entry and icon, for Uninstall.
+    pub share_dir: Option<PathBuf>,
 }
 
 impl Default for AppConfig {
@@ -148,6 +159,10 @@ impl Default for AppConfig {
             network: Network::Public,
             sounds: true,
             check_updates: true,
+            settings: None,
+            time_control: None,
+            program: None,
+            share_dir: uninstall::linux_share_dir(),
         }
     }
 }
@@ -158,6 +173,23 @@ struct ActiveJob {
     stop: Arc<AtomicBool>,
     started: Instant,
     ply: usize,
+}
+
+/// The Uninstall window: what will be deleted, then what was.
+pub struct UninstallDialog {
+    pub keep_games: bool,
+    pub plan: uninstall::Plan,
+    /// Saved games there are (shown even when they are kept).
+    pub games: usize,
+    pub report: Option<uninstall::Report>,
+}
+
+/// The time-control buttons.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ClockChoice {
+    Preset(usize),
+    Off,
+    Custom,
 }
 
 /// Summary of the most recent finished search, for the info panel.
@@ -239,6 +271,34 @@ pub struct ChessApp {
     rng: crate::Rng,
     /// The bot's last move came from the opening book (no search).
     pub last_from_book: bool,
+
+    /// Show the evaluation bar next to the board while playing.
+    pub show_eval_bar: bool,
+    /// Promote to a queen without asking.
+    pub auto_queen: bool,
+    /// Allow pre-moves: a move made while the opponent is thinking, played
+    /// as soon as it's your turn (if it's legal then).
+    pub premoves: bool,
+    /// The pre-move waiting to be played (from, to).
+    pub premove: Option<(Square, Square)>,
+    /// The time control for new games (`None` = no clock).
+    pub time_control: Option<TimeControl>,
+    /// The custom time control (remembered while a preset is chosen).
+    pub custom_time: TimeControl,
+    /// The Custom button is chosen (shows the custom controls).
+    custom_open: bool,
+    /// The clock of the current game.
+    pub clock: Option<Clock>,
+    /// The time control of the online game we're hosting.
+    hosted_clock: Option<TimeControl>,
+    settings_path: Option<PathBuf>,
+    /// The settings as last saved, to notice changes.
+    saved_settings: Settings,
+    /// `--no-sounds` turned sounds off for this run only.
+    sounds_for_run_only: bool,
+    program: Option<PathBuf>,
+    share_dir: Option<PathBuf>,
+    pub uninstall: Option<UninstallDialog>,
 }
 
 fn white_relative(score: i32, side: Color) -> i32 {
@@ -292,6 +352,8 @@ impl ChessApp {
         });
         let wake_ctx = ctx.clone();
         let reviewer = ReviewHandle::spawn(256.min(cfg.hash_mb.max(16)), move || wake_ctx.request_repaint());
+        let saved = cfg.settings.as_deref().map(Settings::load).unwrap_or_default();
+        let time_control = cfg.time_control.unwrap_or(saved.time_control);
         let mut app = ChessApp {
             game: Game::new(),
             depth: cfg.depth.clamp(1, MAX_DEPTH),
@@ -299,7 +361,7 @@ impl ChessApp {
             mode: cfg.mode,
             human: Color::White,
             side_pick: cfg.side,
-            show_legal: true,
+            show_legal: saved.show_legal,
             paused: false,
             bot_delay: cfg.bot_delay,
             start_fen: cfg.fen.clone(),
@@ -317,7 +379,7 @@ impl ChessApp {
             fen_input: String::new(),
             message: None,
             result_dismissed: false,
-            sounds: cfg.sounds,
+            sounds: cfg.sounds && saved.sounds,
             sound: None,
             update_rx: cfg.check_updates.then(crate::update::check_in_background),
             update: None,
@@ -346,7 +408,23 @@ impl ChessApp {
             i_offered_draw: false,
             rng: crate::Rng::from_time(),
             last_from_book: false,
+            show_eval_bar: saved.show_eval_bar,
+            auto_queen: saved.auto_queen,
+            premoves: saved.premoves,
+            premove: None,
+            time_control,
+            custom_time: saved.custom_time,
+            custom_open: time_control.is_some_and(|t| !clock::PRESETS.contains(&t)),
+            clock: None,
+            hosted_clock: None,
+            settings_path: cfg.settings.clone(),
+            saved_settings: saved,
+            sounds_for_run_only: !cfg.sounds,
+            program: cfg.program.clone(),
+            share_dir: cfg.share_dir.clone(),
+            uninstall: None,
         };
+        app.board.animate = app.saved_settings.animate;
         app.new_game();
         if let Some(fen) = cfg.fen
             && let Err(e) = app.load_fen(&fen)
@@ -431,6 +509,14 @@ impl ChessApp {
 
     fn start_search(&mut self, purpose: Purpose) {
         self.cancel_job();
+        let side = self.game.side_to_move();
+        // With a clock running, the bot keeps to a share of its time.
+        let movetime = match (&self.clock, purpose) {
+            (Some(c), Purpose::BotMove) if c.running() == Some(side) => {
+                Some(c.control.bot_budget(c.left(side, Instant::now())))
+            }
+            _ => None,
+        };
         let id = self.engine.next_id();
         let stop = Arc::new(AtomicBool::new(false));
         self.engine.send(Request::Search(Box::new(SearchJob {
@@ -439,6 +525,7 @@ impl ChessApp {
             pos: *self.game.position(),
             history: self.game.history_hashes(),
             depth: self.depth,
+            movetime,
             threads: self.threads,
             stop: stop.clone(),
         })));
@@ -508,6 +595,9 @@ impl ChessApp {
             self.play_move(m);
             self.bot_moves += 1;
         }
+        self.sync_clock();
+        self.check_flag();
+        self.try_premove();
         let side = self.game.side_to_move();
         let wants_bot = self.is_bot(side)
             && self.game.result().is_none()
@@ -535,14 +625,112 @@ impl ChessApp {
         chess_engine::book::pick(&self.game, self.rng.next_u64())
     }
 
+    // ------------------------------------------------------------ clocks
+
+    /// Should a clock be running now? Only once each side has moved, while
+    /// the game is on (and not paused, and online only while connected).
+    fn clock_should_run(&self) -> bool {
+        self.clock.is_some()
+            && self.game.result().is_none()
+            && self.game.ply_count() >= 2
+            && !(self.mode == Mode::BotVsBot && self.paused)
+            && (self.mode != Mode::Online || self.online_state == OnlineState::Playing)
+    }
+
+    /// Start or stop the clocks to match the game.
+    fn sync_clock(&mut self) {
+        let run = self.clock_should_run();
+        let side = self.game.side_to_move();
+        let Some(c) = &mut self.clock else { return };
+        let now = Instant::now();
+        if !run {
+            c.stop(now);
+        } else if c.running() != Some(side) {
+            c.start(side, now);
+        }
+    }
+
+    /// `mover` just moved: their clock stops and gets the increment. Their
+    /// time left, in milliseconds (for the online opponent).
+    fn clock_moved(&mut self, mover: Color) -> Option<u64> {
+        let left = self.clock.as_mut()?.moved(mover, Instant::now());
+        self.sync_clock();
+        Some(left.as_millis() as u64)
+    }
+
+    /// End the game when a clock runs out. Online, each player's own app
+    /// decides when their time is up, and tells the other.
+    fn check_flag(&mut self) {
+        let Some(side) = self.clock.as_ref().and_then(|c| c.flagged(Instant::now())) else { return };
+        if self.game.result().is_some() {
+            return;
+        }
+        if self.mode == Mode::Online {
+            if side != self.human {
+                return;
+            }
+            if let Some(net) = &self.online {
+                net.send(NetCmd::Flag);
+            }
+        }
+        self.cancel_job();
+        self.premove = None;
+        self.promotion = None;
+        self.game.time_out(side);
+        self.sync_clock();
+        self.autosave();
+    }
+
+    /// Choose the time control for new games. Before the first move, the
+    /// current game takes it too.
+    pub fn set_time_control(&mut self, tc: Option<TimeControl>) {
+        self.time_control = tc;
+        if self.mode != Mode::Online && self.game.ply_count() == 0 {
+            self.clock = tc.map(Clock::new);
+        }
+    }
+
+    // ------------------------------------------------------------ pre-moves
+
+    /// May the user queue a pre-move now (it's the opponent's turn)?
+    pub fn premove_allowed(&self) -> bool {
+        let theirs = self.game.side_to_move() != self.human;
+        self.premoves
+            && self.game.result().is_none()
+            && match self.mode {
+                Mode::HumanVsBot => theirs,
+                Mode::Online => theirs && self.online_state == OnlineState::Playing,
+                Mode::BotVsBot | Mode::HumanVsHuman => false,
+            }
+    }
+
+    /// Play the waiting pre-move once it's our turn, if it's legal; drop it if not.
+    fn try_premove(&mut self) {
+        if self.game.result().is_some() {
+            self.premove = None;
+        }
+        if self.premove.is_none() || !self.human_to_move() || self.promotion.is_some() {
+            return;
+        }
+        let Some((from, to)) = self.premove.take() else { return };
+        let legal = self.game.legal_moves();
+        let m = board::find_move(&legal, from, to, None)
+            .or_else(|| board::find_move(&legal, from, to, Some(PieceType::Queen)));
+        if let Some(m) = m {
+            self.cancel_job(); // a pending hint is now stale
+            self.play_move(m);
+        }
+    }
+
     // ------------------------------------------------------------ game actions
 
     pub fn play_move(&mut self, m: Move) {
         let ply = self.game.ply_count();
         let mover = self.game.side_to_move();
         if self.game.play(m).is_ok() {
+            let left = self.clock_moved(mover);
             if self.mode == Mode::Online && mover == self.human {
-                self.send_online_move(ply, m.to_uci());
+                self.send_online_move(ply, m.to_uci(), left);
             }
             self.after_move();
         }
@@ -595,8 +783,8 @@ impl ChessApp {
         }
         self.end_sounded = true;
         let lost = match r {
-            GameResult::Checkmate { winner } | GameResult::Resignation { winner } => {
-                matches!(self.mode, Mode::HumanVsBot | Mode::Online) && winner != self.human
+            GameResult::Checkmate { .. } | GameResult::Resignation { .. } | GameResult::Timeout { .. } => {
+                matches!(self.mode, Mode::HumanVsBot | Mode::Online) && r.winner() != Some(self.human)
             }
             _ => false,
         };
@@ -606,11 +794,22 @@ impl ChessApp {
     /// The user dropped/clicked a piece from `from` to `to`.
     pub fn user_move(&mut self, from: Square, to: Square) {
         if !self.human_to_move() {
+            if self.premove_allowed() {
+                self.premove = Some((from, to));
+            }
             return;
         }
+        self.premove = None;
         let legal = self.game.legal_moves();
         if board::is_promotion(&legal, from, to) {
-            self.promotion = Some((from, to));
+            if self.auto_queen {
+                if let Some(m) = board::find_move(&legal, from, to, Some(PieceType::Queen)) {
+                    self.cancel_job();
+                    self.play_move(m);
+                }
+            } else {
+                self.promotion = Some((from, to));
+            }
         } else if let Some(m) = board::find_move(&legal, from, to, None) {
             self.cancel_job(); // a pending hint is now stale
             self.play_move(m);
@@ -632,6 +831,7 @@ impl ChessApp {
         }
         self.cancel_job();
         self.promotion = None;
+        self.premove = None;
         self.hint = None;
         self.view_ply = None;
         match self.mode {
@@ -651,6 +851,7 @@ impl ChessApp {
                 self.game.undo();
             }
         }
+        self.sync_clock();
         self.autosave();
     }
 
@@ -693,6 +894,9 @@ impl ChessApp {
         self.board.flipped = matches!(self.mode, Mode::HumanVsBot | Mode::Online) && self.human == Color::Black;
         self.board.selected = None;
         self.promotion = None;
+        self.premove = None;
+        // Online, the host's choice arrives with the opponent.
+        self.clock = if self.mode == Mode::Online { None } else { self.time_control.map(Clock::new) };
         self.view_ply = None;
         self.hint = None;
         self.eval_white = None;
@@ -742,6 +946,7 @@ impl ChessApp {
         if matches!(self.mode, Mode::HumanVsBot | Mode::BotVsBot) {
             pgn.set_tag("BotDepth", self.depth.to_string());
         }
+        pgn.set_tag("TimeControl", self.clock.as_ref().map_or("-".into(), |c| c.control.pgn()));
         pgn.set_tag("PlyCount", self.game.ply_count().to_string());
         match self.game.result() {
             Some(r) => pgn.set_tag("Termination", r.describe()),
@@ -843,6 +1048,7 @@ impl ChessApp {
         if esc {
             self.board.selected = None;
             self.promotion = None;
+            self.premove = None;
         }
         if now && self.is_thinking() {
             self.move_now();
@@ -910,6 +1116,13 @@ impl ChessApp {
         if let Some((_, ready)) = self.pending_bot_move {
             ui.ctx().request_repaint_after(ready.saturating_duration_since(Instant::now()));
         }
+        if self.clock.as_ref().is_some_and(|c| c.running().is_some()) {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        if self.uninstall.is_some() {
+            self.uninstall_dialog(ui);
+        }
+        self.save_settings();
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -1063,7 +1276,23 @@ impl ChessApp {
                     }
                 });
             });
-            if to_move {
+            if let Some(clock) = &self.clock {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let left = clock.left(c, Instant::now());
+                    let active = clock.running() == Some(c);
+                    let low = left < Duration::from_secs(20);
+                    let (bg, fg) = match (active, low) {
+                        (true, true) => (theme::LOSS, Color32::WHITE),
+                        (true, false) => (Color32::from_rgb(0xef, 0xe9, 0xdf), Color32::from_rgb(0x26, 0x24, 0x21)),
+                        (false, _) => (RAISED, if low { theme::LOSS } else { MUTED }),
+                    };
+                    let galley =
+                        ui.painter().layout_no_wrap(clock::format_clock(left), egui::FontId::monospace(21.0), fg);
+                    let (r, _) = ui.allocate_exact_size(vec2(galley.size().x.max(76.0) + 24.0, 36.0), Sense::hover());
+                    ui.painter().rect_filled(r, 8.0, bg);
+                    ui.painter().galley(r.center() - galley.size() / 2.0, galley, fg);
+                });
+            } else if to_move {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let text = if self.is_thinking() {
                         "Thinking…"
@@ -1084,7 +1313,7 @@ impl ChessApp {
     fn board_area(&mut self, ui: &mut Ui) {
         let avail = ui.available_size();
         let bar_h = 46.0 + 6.0;
-        let eval_w = board::EVAL_BAR_WIDTH + 10.0;
+        let eval_w = if self.show_eval_bar { board::EVAL_BAR_WIDTH + 10.0 } else { 0.0 };
         let size = (avail.x - eval_w - 16.0).min(avail.y - 2.0 * bar_h - 8.0).max(160.0);
         let left = ((avail.x - size - eval_w) / 2.0).max(0.0);
 
@@ -1093,7 +1322,24 @@ impl ChessApp {
         let pos = *self.game.position_at(shown_ply);
         let last_move = shown_ply.checked_sub(1).map(|i| self.game.moves()[i]);
         let interactive = shown_ply == n && self.human_to_move() && self.promotion.is_none();
-        let legal = if interactive { self.game.legal_moves().to_vec() } else { Vec::new() };
+        // On the opponent's turn the user may line up a pre-move.
+        let premoving = shown_ply == n && !interactive && self.premove_allowed();
+        let legal = if interactive {
+            self.game.legal_moves().to_vec()
+        } else if premoving {
+            board::premove_targets(&pos, self.human)
+        } else {
+            Vec::new()
+        };
+        // A right click on the board cancels the pre-move.
+        if self.premove.is_some()
+            && ui.input(|i| {
+                i.pointer.button_pressed(egui::PointerButton::Secondary)
+                    && i.pointer.latest_pos().is_some_and(|p| self.board.rect.contains(p))
+            })
+        {
+            self.premove = None;
+        }
         let bottom = if self.board.flipped { Color::Black } else { Color::White };
         let live = shown_ply == n;
 
@@ -1115,8 +1361,10 @@ impl ChessApp {
                 ),
                 None => (0.5, String::new()),
             };
-            board::eval_bar(ui, size, frac, &label, self.board.flipped);
-            ui.add_space(10.0);
+            if self.show_eval_bar {
+                board::eval_bar(ui, size, frac, &label, self.board.flipped);
+                ui.add_space(10.0);
+            }
             let view = BoardView {
                 pos: &pos,
                 last_move,
@@ -1126,6 +1374,7 @@ impl ChessApp {
                 images: &self.images,
                 arrows: &[],
                 badge: None,
+                premove: if shown_ply == n { self.premove } else { None },
             };
             if let Some((from, to)) = board::board_ui(ui, &mut self.board, &view, size) {
                 self.user_move(from, to);
@@ -1149,11 +1398,10 @@ impl ChessApp {
             GameResult::ThreefoldRepetition => "by threefold repetition",
             GameResult::InsufficientMaterial => "by insufficient material",
             GameResult::Agreement => "by agreement",
+            GameResult::Timeout { .. } => "on time",
+            GameResult::TimeoutVsInsufficientMaterial => "time ran out, but the winner couldn't checkmate",
         };
-        let winner = match r {
-            GameResult::Checkmate { winner } | GameResult::Resignation { winner } => Some(winner),
-            _ => None,
-        };
+        let winner = r.winner();
         let personal = matches!(self.mode, Mode::HumanVsBot | Mode::Online);
         match winner {
             Some(w) if personal && w == self.human => ("You won".into(), how, theme::WIN),
@@ -1256,6 +1504,7 @@ impl ChessApp {
                 self.move_nav(ui);
             });
             self.position_section(ui);
+            self.about_section(ui);
             return;
         }
 
@@ -1299,7 +1548,12 @@ impl ChessApp {
                 }
                 ui.add_space(4.0);
             }
-            if theme::primary_button(ui, "New game").on_hover_text("Ctrl+N").clicked() {
+            self.time_control_picker(ui);
+            ui.add_space(4.0);
+            if theme::primary_button(ui, "Start game")
+                .on_hover_text("A new game with these settings (Ctrl+N)")
+                .clicked()
+            {
                 self.new_game();
             }
         });
@@ -1311,11 +1565,233 @@ impl ChessApp {
             self.engine_info(ui);
         });
         egui::CollapsingHeader::new(RichText::new("Board options").color(MUTED)).default_open(false).show(ui, |ui| {
+            ui.checkbox(&mut self.show_eval_bar, "Show evaluation bar")
+                .on_hover_text("The bar beside the board showing who is better, from the bot's searches");
             ui.checkbox(&mut self.show_legal, "Show legal moves");
+            ui.checkbox(&mut self.auto_queen, "Always promote to a queen")
+                .on_hover_text("Skip the promotion choice: pawns become queens");
+            ui.checkbox(&mut self.premoves, "Pre-moves").on_hover_text(
+                "Make your next move while the opponent is thinking: it's played the moment it's your \
+                 turn, if it's legal then. Right-click the board or press Esc to cancel it.",
+            );
             ui.checkbox(&mut self.board.animate, "Animate moves");
             ui.checkbox(&mut self.sounds, "Move sounds");
         });
         self.position_section(ui);
+        self.about_section(ui);
+    }
+
+    /// The time-control buttons and, for Custom, its sliders.
+    pub(crate) fn time_control_picker(&mut self, ui: &mut Ui) {
+        let current = match self.time_control {
+            _ if self.custom_open => ClockChoice::Custom,
+            None => ClockChoice::Off,
+            Some(tc) => clock::PRESETS.iter().position(|p| *p == tc).map_or(ClockChoice::Custom, ClockChoice::Preset),
+        };
+        let labels: Vec<String> = clock::PRESETS.iter().map(TimeControl::label).collect();
+        // Two rows: the Blitz presets and No clock, the Rapid presets and Custom.
+        let preset = |i: usize| (ClockChoice::Preset(i), labels[i].as_str());
+        let options: Vec<(ClockChoice, &str)> = (0..4)
+            .map(preset)
+            .chain([(ClockChoice::Off, "Off")])
+            .chain((4..8).map(preset))
+            .chain([(ClockChoice::Custom, "Custom")])
+            .collect();
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Time control").color(MUTED));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let what = self.time_control.map_or("No clock".to_string(), |t| format!("{} · {}", t.category(), t.label()));
+                ui.label(RichText::new(what).strong().color(INK))
+                    .on_hover_text("Blitz: 3 to 9 minutes each. Rapid: 10 to 60. The second number is the seconds added after every move.");
+            });
+        });
+        let mut choice = current;
+        if theme::segmented(ui, &mut choice, &options, 5) && choice != current {
+            self.custom_open = choice == ClockChoice::Custom;
+            match choice {
+                ClockChoice::Preset(i) => self.set_time_control(Some(clock::PRESETS[i])),
+                ClockChoice::Off => self.set_time_control(None),
+                ClockChoice::Custom => self.set_time_control(Some(self.custom_time)),
+            }
+        }
+        if self.custom_open {
+            let mut minutes = (self.custom_time.base.as_secs() / 60).max(1);
+            let mut inc = self.custom_time.increment.as_secs();
+            let a = ui.add(egui::Slider::new(&mut minutes, 1..=clock::MAX_MINUTES).text("minutes each"));
+            let b = ui.add(egui::Slider::new(&mut inc, 0..=clock::MAX_INCREMENT).text("seconds per move"));
+            if a.changed() || b.changed() {
+                self.custom_time = TimeControl::minutes(minutes, inc);
+                self.set_time_control(Some(self.custom_time));
+            }
+        }
+        if self.mode != Mode::Online && self.clock.as_ref().map(|c| c.control) != self.time_control {
+            ui.label(RichText::new("The new clock starts with your next game.").small().color(MUTED));
+        }
+    }
+
+    // ------------------------------------------------------------ settings
+
+    fn current_settings(&self) -> Settings {
+        Settings {
+            show_eval_bar: self.show_eval_bar,
+            auto_queen: self.auto_queen,
+            premoves: self.premoves,
+            show_legal: self.show_legal,
+            animate: self.board.animate,
+            sounds: if self.sounds_for_run_only { self.saved_settings.sounds } else { self.sounds },
+            time_control: self.time_control,
+            custom_time: self.custom_time,
+        }
+    }
+
+    /// Save the preferences when they change.
+    fn save_settings(&mut self) {
+        if self.sounds_for_run_only && self.sounds {
+            self.sounds_for_run_only = false; // turned back on by hand: remember again
+        }
+        let now = self.current_settings();
+        if now == self.saved_settings {
+            return;
+        }
+        if let Some(path) = &self.settings_path
+            && let Err(e) = now.save(path)
+        {
+            self.message = Some(format!("Could not save settings: {e}"));
+        }
+        self.saved_settings = now;
+    }
+
+    // ------------------------------------------------------------ uninstall
+
+    fn about_section(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new(RichText::new("About chess-rs").color(MUTED)).default_open(false).show(ui, |ui| {
+            ui.label(format!("chess-rs {}", crate::update::CURRENT));
+            if ui
+                .button("Uninstall chess-rs…")
+                .on_hover_text("Remove chess-rs from this computer: the app, chess-cli, your saved games and settings")
+                .clicked()
+            {
+                self.open_uninstall();
+            }
+        });
+    }
+
+    fn uninstall_plan(&self, keep_games: bool) -> uninstall::Plan {
+        let exe = self.program.clone().or_else(|| std::env::current_exe().ok()).unwrap_or_default();
+        let data = DataFiles {
+            games_dir: self.library.as_ref().map(|l| l.dir().to_path_buf()),
+            settings: self.settings_path.clone(),
+            share_dir: self.share_dir.clone(),
+        };
+        uninstall::plan(&exe, &data, keep_games)
+    }
+
+    /// Show the Uninstall window (nothing is deleted until it's confirmed).
+    pub fn open_uninstall(&mut self) {
+        let plan = self.uninstall_plan(false);
+        let games = plan.games;
+        self.uninstall = Some(UninstallDialog { keep_games: false, plan, games, report: None });
+    }
+
+    /// Keep or delete saved games when uninstalling.
+    pub fn set_uninstall_keep_games(&mut self, keep: bool) {
+        let plan = self.uninstall_plan(keep);
+        if let Some(d) = &mut self.uninstall {
+            d.keep_games = keep;
+            d.plan = plan;
+        }
+    }
+
+    /// Delete everything the Uninstall window lists.
+    pub fn confirm_uninstall(&mut self) {
+        let Some(d) = &mut self.uninstall else { return };
+        if d.report.is_some() {
+            return;
+        }
+        d.report = Some(uninstall::run(&d.plan));
+        // Don't write anything back: no more saved games or settings.
+        self.library = None;
+        self.record = None;
+        self.settings_path = None;
+    }
+
+    fn uninstall_dialog(&mut self, ui: &mut Ui) {
+        let Some(d) = &self.uninstall else { return };
+        let (keep, games, report) = (d.keep_games, d.games, d.report.clone());
+        let items: Vec<PathBuf> = d
+            .plan
+            .items()
+            .into_iter()
+            .filter(|p| !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pgn")))
+            .collect();
+        let games_dir = self.library.as_ref().map(|l| l.dir().display().to_string());
+        let note = d.plan.note.clone();
+        let (mut close, mut uninstall, mut keep_now) = (false, false, keep);
+        egui::Modal::new(egui::Id::unique("chess-rs-uninstall")).show(ui.ctx(), |ui| {
+            ui.set_width(460.0);
+            match &report {
+                None => {
+                    ui.label(RichText::new("Uninstall chess-rs?").size(22.0).strong().color(INK));
+                    ui.add_space(6.0);
+                    ui.label("This removes from this computer:");
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        for p in &items {
+                            ui.label(RichText::new(p.display().to_string()).monospace().small());
+                        }
+                        if games > 0 && !keep {
+                            let dir = games_dir.clone().unwrap_or_default();
+                            ui.label(RichText::new(format!("{games} saved games in {dir}")).monospace().small());
+                        }
+                    });
+                    if let Some(n) = &note {
+                        ui.label(RichText::new(n).small().color(MUTED));
+                    }
+                    if games > 0 {
+                        ui.checkbox(&mut keep_now, format!("Keep my saved games ({games})"));
+                    }
+                    ui.label(RichText::new("This can't be undone.").color(theme::LOSS));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let button = egui::Button::new(RichText::new("Uninstall").strong().color(Color32::WHITE))
+                            .fill(theme::LOSS)
+                            .min_size(vec2(120.0, 34.0));
+                        if ui.add(button).clicked() {
+                            uninstall = true;
+                        }
+                        if ui.add(egui::Button::new("Cancel").min_size(vec2(100.0, 34.0))).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Some(r) => {
+                    if r.failed.is_empty() {
+                        ui.label(RichText::new("chess-rs has been removed").size(22.0).strong().color(INK));
+                    } else {
+                        ui.label(RichText::new("Some files could not be removed").size(22.0).strong().color(INK));
+                        for (p, e) in &r.failed {
+                            ui.label(RichText::new(format!("{}: {e}", p.display())).monospace().small());
+                        }
+                    }
+                    if !r.after_exit.is_empty() {
+                        ui.label("The program itself goes as soon as chess-rs closes.");
+                    }
+                    ui.add_space(8.0);
+                    if theme::primary_button(ui, "Close chess-rs").clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+        });
+        if keep_now != keep {
+            self.set_uninstall_keep_games(keep_now);
+        }
+        if uninstall {
+            self.confirm_uninstall();
+        }
+        if close {
+            self.uninstall = None;
+        }
     }
 
     /// Status line plus the search counter. Always the same height, so the
@@ -1420,6 +1896,9 @@ impl ChessApp {
             }
             if ui.add(b("Flip")).on_hover_text("F").clicked() {
                 self.board.flipped = !self.board.flipped;
+            }
+            if ui.add(b("New game")).on_hover_text("Start again with the settings below (Ctrl+N)").clicked() {
+                self.new_game();
             }
             if self.mode != Mode::BotVsBot && ui.add_enabled(self.game.result().is_none(), b("Resign")).clicked() {
                 self.resign();

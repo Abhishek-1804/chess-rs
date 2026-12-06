@@ -20,9 +20,16 @@
 //! | joiner → host | `HELLO chess-rs/1` | protocol version check |
 //! | host → joiner | `START <w\|b> <fen>` | the joiner's colour and the start position |
 //! | host → joiner | `ERR <message>` | refused (wrong version, game already full) |
-//! | either way | `MOVE <ply> <uci>` | a move; `ply` counts from 0 so both sides agree on the order |
+//! | host → joiner | `CLOCK <base_ms> <increment_ms>` | right after `START`, for a game with a clock |
+//! | either way | `MOVE <ply> <uci> [<ms>]` | a move; `ply` counts from 0 so both sides agree on the order; `ms` is the mover's time left (with a clock) |
+//! | either way | `FLAG` | the sender's time ran out: they lost on time |
 //! | either way | `RESIGN`, `DRAW?`, `DRAW!`, `DRAW-NO` | resign, offer / accept / decline a draw |
 //! | either way | `BYE` | the player left the game |
+//!
+//! Each app runs both clocks; each player's own app decides when *their* time
+//! has run out (and says `FLAG`), and the time sent with every move keeps the
+//! other side's view of it exact. Older versions ignore the lines and fields
+//! they don't know, and play without a clock.
 //!
 //! The UI owns the game and validates every incoming move ([`apply_remote_move`]).
 //!
@@ -33,6 +40,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use chess_engine::{Color, Game, Move, parse_move};
+
+use crate::clock::TimeControl;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
@@ -143,7 +152,11 @@ pub enum NetCmd {
     Move {
         ply: usize,
         uci: String,
+        /// Our time left after the move, with a clock.
+        left_ms: Option<u64>,
     },
+    /// Our time ran out.
+    Flag,
     Resign,
     OfferDraw,
     AcceptDraw,
@@ -167,11 +180,17 @@ pub enum NetEvent {
         my_color: Color,
         fen: String,
     },
+    /// The game has a clock (joiner: the host chose it).
+    Clock(TimeControl),
     /// The opponent played a move (validate with [`apply_remote_move`]).
     Move {
         ply: usize,
         uci: String,
+        /// Their time left after the move, if they sent it.
+        left_ms: Option<u64>,
     },
+    /// The opponent's time ran out.
+    Flagged,
     Resigned,
     DrawOffered,
     DrawAccepted,
@@ -202,11 +221,17 @@ pub struct OnlineHandle {
 
 impl OnlineHandle {
     /// Host a new game under a fresh random code. `opponent` is the colour the
-    /// joiner plays; `fen` is the start position.
-    pub fn host(network: Network, opponent: Color, fen: String, wake: impl Fn() + Send + 'static) -> Self {
+    /// joiner plays; `fen` is the start position; `clock` the time control, if any.
+    pub fn host(
+        network: Network,
+        opponent: Color,
+        fen: String,
+        clock: Option<TimeControl>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let code = GameCode::random();
         let key = code.secret_key();
-        Self::spawn(code, wake, move |events, cmds| host(network, key, opponent, fen, events, cmds))
+        Self::spawn(code, wake, move |events, cmds| host(network, key, opponent, fen, clock, events, cmds))
     }
 
     /// Join the game with this code.
@@ -319,7 +344,15 @@ async fn bind(network: &Network, key: SecretKey, accept: bool) -> Result<Endpoin
     Ok(ep)
 }
 
-async fn host(network: Network, key: SecretKey, opponent: Color, fen: String, events: Events, mut cmds: Cmds) {
+async fn host(
+    network: Network,
+    key: SecretKey,
+    opponent: Color,
+    fen: String,
+    clock: Option<TimeControl>,
+    events: Events,
+    mut cmds: Cmds,
+) {
     let ep = match bind(&network, key, true).await {
         Ok(ep) => ep,
         Err(e) => return events.send(NetEvent::Failed(e)),
@@ -344,7 +377,7 @@ async fn host(network: Network, key: SecretKey, opponent: Color, fen: String, ev
                 };
                 // Handshake errors (port scanners, a wrong ALPN) just mean: keep waiting.
                 let Ok(conn) = incoming.await else { continue };
-                match tokio::time::timeout(Duration::from_secs(15), greet_joiner(&conn, colour, &fen)).await {
+                match tokio::time::timeout(Duration::from_secs(15), greet_joiner(&conn, colour, &fen, clock)).await {
                     Ok(Ok(session)) => break session,
                     _ => conn.close(1u32.into(), b"handshake failed"),
                 }
@@ -376,7 +409,12 @@ async fn host(network: Network, key: SecretKey, opponent: Color, fen: String, ev
     close_endpoint(&ep).await;
 }
 
-async fn greet_joiner(conn: &Connection, colour: &str, fen: &str) -> Result<Session, String> {
+async fn greet_joiner(
+    conn: &Connection,
+    colour: &str,
+    fen: &str,
+    clock: Option<TimeControl>,
+) -> Result<Session, String> {
     let (mut send, recv) = conn.accept_bi().await.map_err(|e| e.to_string())?;
     let mut lines = BufReader::new(recv).lines();
     let hello = read_line(&mut lines).await?.ok_or("closed")?;
@@ -385,7 +423,11 @@ async fn greet_joiner(conn: &Connection, colour: &str, fen: &str) -> Result<Sess
         let _ = send.finish();
         return Err(format!("unexpected greeting {hello:?}"));
     }
-    send.write_all(format!("START {colour} {fen}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    let mut start = format!("START {colour} {fen}\n");
+    if let Some(tc) = clock {
+        start.push_str(&format!("CLOCK {} {}\n", tc.base.as_millis(), tc.increment.as_millis()));
+    }
+    send.write_all(start.as_bytes()).await.map_err(|e| e.to_string())?;
     Ok(Session { conn: conn.clone(), send, lines })
 }
 
@@ -498,7 +540,9 @@ async fn play(mut s: Session, events: &Events, cmds: &mut Cmds) {
             cmd = cmds.recv() => {
                 let cmd = cmd.unwrap_or(NetCmd::Leave);
                 let line = match &cmd {
-                    NetCmd::Move { ply, uci } => format!("MOVE {ply} {uci}"),
+                    NetCmd::Move { ply, uci, left_ms: Some(ms) } => format!("MOVE {ply} {uci} {ms}"),
+                    NetCmd::Move { ply, uci, left_ms: None } => format!("MOVE {ply} {uci}"),
+                    NetCmd::Flag => "FLAG".into(),
                     NetCmd::Resign => "RESIGN".into(),
                     NetCmd::OfferDraw => "DRAW?".into(),
                     NetCmd::AcceptDraw => "DRAW!".into(),
@@ -529,8 +573,18 @@ fn parse_line(line: &str) -> Option<NetEvent> {
         "MOVE" => {
             let ply = parts.next()?.parse().ok()?;
             let uci = parts.next()?.to_string();
-            NetEvent::Move { ply, uci }
+            let left_ms = parts.next().and_then(|ms| ms.parse().ok());
+            NetEvent::Move { ply, uci, left_ms }
         }
+        "CLOCK" => {
+            let base: u64 = parts.next()?.parse().ok()?;
+            let inc: u64 = parts.next()?.parse().ok()?;
+            if base == 0 {
+                return None;
+            }
+            NetEvent::Clock(TimeControl { base: Duration::from_millis(base), increment: Duration::from_millis(inc) })
+        }
+        "FLAG" => NetEvent::Flagged,
         "RESIGN" => NetEvent::Resigned,
         "DRAW?" => NetEvent::DrawOffered,
         "DRAW!" => NetEvent::DrawAccepted,
@@ -577,7 +631,14 @@ mod tests {
 
     #[test]
     fn protocol_lines() {
-        assert_eq!(parse_line("MOVE 12 e7e8q"), Some(NetEvent::Move { ply: 12, uci: "e7e8q".into() }));
+        assert_eq!(parse_line("MOVE 12 e7e8q"), Some(NetEvent::Move { ply: 12, uci: "e7e8q".into(), left_ms: None }));
+        assert_eq!(
+            parse_line("MOVE 3 g1f3 178250"),
+            Some(NetEvent::Move { ply: 3, uci: "g1f3".into(), left_ms: Some(178_250) })
+        );
+        assert_eq!(parse_line("CLOCK 180000 2000"), Some(NetEvent::Clock(TimeControl::minutes(3, 2))));
+        assert_eq!(parse_line("CLOCK 0 2000"), None);
+        assert_eq!(parse_line("FLAG"), Some(NetEvent::Flagged));
         assert_eq!(parse_line("DRAW?"), Some(NetEvent::DrawOffered));
         assert_eq!(parse_line("BYE"), Some(NetEvent::Left));
         assert_eq!(parse_line("MOVE x e2e4"), None);

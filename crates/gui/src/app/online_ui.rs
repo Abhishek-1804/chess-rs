@@ -4,6 +4,7 @@ use chess_engine::{Color, Game, START_FEN};
 use egui::{Color32, Key, RichText, Ui};
 
 use super::{ChessApp, SidePick, resolve_side};
+use crate::clock::Clock;
 use crate::online::{GameCode, NetCmd, NetEvent, OnlineHandle, apply_remote_move};
 
 /// Where the online session stands.
@@ -44,7 +45,8 @@ impl ChessApp {
         self.leave_online();
         let me = resolve_side(self.side_pick);
         let fen = self.start_fen.clone().unwrap_or_else(|| START_FEN.to_string());
-        self.online = Some(OnlineHandle::host(self.network.clone(), me.flip(), fen, self.wake()));
+        self.hosted_clock = self.time_control;
+        self.online = Some(OnlineHandle::host(self.network.clone(), me.flip(), fen, self.time_control, self.wake()));
         self.online_state = OnlineState::Hosting;
     }
 
@@ -109,9 +111,9 @@ impl ChessApp {
     }
 
     /// Our move was just played on the board: send it to the opponent.
-    pub(super) fn send_online_move(&mut self, ply: usize, uci: String) {
+    pub(super) fn send_online_move(&mut self, ply: usize, uci: String, left_ms: Option<u64>) {
         if let Some(net) = &self.online {
-            net.send(NetCmd::Move { ply, uci });
+            net.send(NetCmd::Move { ply, uci, left_ms });
             if self.draw_offered_to_me {
                 net.send(NetCmd::DeclineDraw); // moving declines the offer
                 self.draw_offered_to_me = false;
@@ -139,14 +141,29 @@ impl ChessApp {
             }
             NetEvent::Started { my_color, fen } => {
                 let game = Game::from_fen(&fen).unwrap_or_default();
+                let hosted = self.online_state == OnlineState::Hosting;
                 self.online_state = OnlineState::Playing;
                 self.online_error = None;
                 self.begin_game(game, my_color);
+                if hosted {
+                    self.clock = self.hosted_clock.map(Clock::new);
+                }
                 self.message = Some(format!("Opponent connected. You play {}.", my_color.name()));
             }
-            NetEvent::Move { ply, uci } => match apply_remote_move(&mut self.game, self.human, ply, &uci) {
+            NetEvent::Clock(tc) => {
+                if self.game.ply_count() == 0 {
+                    self.clock = Some(Clock::new(tc));
+                }
+            }
+            NetEvent::Move { ply, uci, left_ms } => match apply_remote_move(&mut self.game, self.human, ply, &uci) {
                 Ok(_) => {
                     self.i_offered_draw = false;
+                    let them = self.human.flip();
+                    self.clock_moved(them);
+                    // Their own clock is the one that counts.
+                    if let (Some(c), Some(ms)) = (&mut self.clock, left_ms) {
+                        c.set_left(them, std::time::Duration::from_millis(ms), std::time::Instant::now());
+                    }
                     self.after_move();
                 }
                 Err(err) => {
@@ -154,6 +171,12 @@ impl ChessApp {
                     self.online_state = OnlineState::Ended(format!("Left the game: {err}"));
                 }
             },
+            NetEvent::Flagged => {
+                self.game.time_out(self.human.flip());
+                self.premove = None;
+                self.sync_clock();
+                self.autosave();
+            }
             NetEvent::Resigned => {
                 self.game.resign(self.human.flip());
                 self.autosave();
@@ -222,6 +245,7 @@ impl ChessApp {
                     ui.radio_value(&mut self.side_pick, SidePick::Black, "Black");
                     ui.radio_value(&mut self.side_pick, SidePick::Random, "Random");
                 });
+                self.time_control_picker(ui);
                 if ui.button("Host game").on_hover_text("Get a code to give your opponent").clicked() {
                     self.host_online();
                 }

@@ -129,3 +129,30 @@ fn pgn_export() {
     assert!(pgn.contains("[FEN \"4k3/8/8/8/8/8/4P3/4K3 b - - 0 12\"]"));
     assert!(pgn.contains("12... Kd7 13. e4 *"), "{pgn}");
 }
+
+#[test]
+fn running_out_of_time() {
+    let mut g = Game::new();
+    play(&mut g, "e4");
+    g.time_out(Color::Black);
+    assert_eq!(g.result(), Some(GameResult::Timeout { winner: Color::White }));
+    assert_eq!(g.result().unwrap().pgn(), "1-0");
+    assert!(g.result().unwrap().describe().contains("Black ran out of time"));
+    g.undo();
+    assert_eq!(g.result(), None);
+
+    // The winner has only a king (or king and one minor piece): a draw.
+    for (fen, draw) in [
+        ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", true), // White flags; Black has a lone king
+        ("4k3/8/8/8/8/8/2n1P3/4K3 w - - 0 1", true), // ...or king and knight
+        ("4k3/8/8/8/8/1b6/2n1P3/4K3 w - - 0 1", false), // two minors can mate
+        ("4k3/3p4/8/8/8/8/4P3/4K3 w - - 0 1", false), // a pawn can become a queen
+    ] {
+        let mut g = Game::from_fen(fen).unwrap();
+        g.time_out(Color::White);
+        let want =
+            if draw { GameResult::TimeoutVsInsufficientMaterial } else { GameResult::Timeout { winner: Color::Black } };
+        assert_eq!(g.result(), Some(want), "{fen}");
+        assert_eq!(g.result().unwrap().pgn(), if draw { "1/2-1/2" } else { "0-1" });
+    }
+}

@@ -4,9 +4,13 @@
 //! * Scores are turned into **win percentages** with a published
 //!   logistic model, so a 300cp slip in a dead-won position matters far less
 //!   than in an equal one.
-//! * **Move accuracy** uses a published formula on the win-percentage drop, and
-//!   a player's **game accuracy** blends the arithmetic and harmonic means of
-//!   their move accuracies (one blunder pulls it down hard, as it should).
+//! * **Move accuracy** uses a published formula on the win-percentage drop.
+//! * A player's **game accuracy** is the average of two means of their move
+//!   accuracies: a mean *weighted by how much was at stake* (how much the
+//!   winning chances swing around the move), and the harmonic mean (dominated
+//!   by the worst moves). Quiet moves in a settled position count for little,
+//!   and the moments that decided the game count for a lot, so a game lost to
+//!   one blunder can't come out at 90% just because the other moves were fine.
 //! * **Classification** follows chess.com's expected-points bands
 //!   (Best / Excellent / Good / Inaccuracy / Mistake / Blunder), plus
 //!   *Great* (the only good move), *Brilliant* (a sound piece sacrifice),
@@ -172,16 +176,39 @@ pub fn move_accuracy(before: f64, after: f64) -> f64 {
     (103.166_810_071_164_9 * (-0.043_544_153_867_539_51 * drop).exp() - 3.166_924_740_191_411 + 1.0).clamp(0.0, 100.0)
 }
 
-/// Game accuracy from move accuracies: mean of the arithmetic and harmonic
-/// means (the harmonic mean is dominated by the worst moves).
-pub fn game_accuracy(moves: &[f64]) -> f64 {
+/// Game accuracy from `(move accuracy, weight)` pairs: the average of the
+/// weighted mean and the harmonic mean (which the worst moves dominate).
+pub fn game_accuracy(moves: &[(f64, f64)]) -> f64 {
     if moves.is_empty() {
         return 100.0;
     }
     let n = moves.len() as f64;
-    let mean = moves.iter().sum::<f64>() / n;
-    let harmonic = n / moves.iter().map(|a| 1.0 / a.max(1.0)).sum::<f64>();
-    ((mean + harmonic) / 2.0).clamp(0.0, 100.0)
+    let total_weight: f64 = moves.iter().map(|&(_, w)| w).sum();
+    let weighted = moves.iter().map(|&(a, w)| a * w).sum::<f64>() / total_weight.max(1e-9);
+    let harmonic = n / moves.iter().map(|&(a, _)| 1.0 / a.max(1.0)).sum::<f64>();
+    ((weighted + harmonic) / 2.0).clamp(0.0, 100.0)
+}
+
+/// How much was at stake at each move: the spread (standard deviation) of
+/// White's win% in a window of positions around it, between 0.5 and 12.
+/// `win_curve` has one entry per position, so the result has one per move.
+/// The window grows with the game (2 to 8 positions).
+pub fn move_weights(win_curve: &[f64]) -> Vec<f64> {
+    let moves = win_curve.len().saturating_sub(1);
+    if moves == 0 {
+        return Vec::new();
+    }
+    let window = (moves / 10).clamp(2, 8).min(win_curve.len());
+    let spread = |xs: &[f64]| {
+        let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+        (xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / xs.len() as f64).sqrt().clamp(0.5, 12.0)
+    };
+    let windows: Vec<f64> = win_curve.windows(window).map(spread).collect();
+    // The first moves share the first window, so there is one weight per move.
+    let mut out = vec![windows[0]; moves.saturating_sub(windows.len())];
+    out.extend(windows);
+    out.truncate(moves);
+    out
 }
 
 /// Did `m` leave a non-pawn piece en prise or give material away by SEE?
@@ -211,7 +238,8 @@ pub fn review(start: &Position, moves: &[Move], evals: &[PositionEval], depth: u
     assert_eq!(evals.len(), moves.len() + 1, "one evaluation per position");
     let mut pos = *start;
     let mut out: Vec<MoveReview> = Vec::with_capacity(moves.len());
-    let mut per_color: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    let mut per_color: [Vec<(f64, f64)>; 2] = [Vec::new(), Vec::new()];
+    let weights = move_weights(&evals.iter().map(|e| win_percent(e.score)).collect::<Vec<_>>());
     for (i, &mv) in moves.iter().enumerate() {
         let mover = pos.side_to_move();
         let sign = if mover == Color::White { 1 } else { -1 };
@@ -253,7 +281,7 @@ pub fn review(start: &Position, moves: &[Move], evals: &[PositionEval], depth: u
             MoveClass::Blunder
         };
         if class != MoveClass::Forced {
-            per_color[mover.idx()].push(accuracy);
+            per_color[mover.idx()].push((accuracy, weights[i]));
         }
         out.push(MoveReview { ply: i + 1, mv, mover, class, win_before, win_after, accuracy, best: before.best });
         pos = pos.make_move(mv);
@@ -425,10 +453,28 @@ mod tests {
         assert!(move_accuracy(60.0, 50.0) < 70.0);
         assert!(move_accuracy(90.0, 10.0) < 5.0);
         assert_eq!(game_accuracy(&[]), 100.0);
-        assert!((game_accuracy(&[100.0, 100.0]) - 100.0).abs() < 1e-9);
+        assert!((game_accuracy(&[(100.0, 1.0), (100.0, 1.0)]) - 100.0).abs() < 1e-9);
         // One bad move drags accuracy well below the arithmetic mean.
-        let a = game_accuracy(&[100.0, 100.0, 100.0, 10.0]);
+        let a = game_accuracy(&[(100.0, 1.0), (100.0, 1.0), (100.0, 1.0), (10.0, 1.0)]);
         assert!(a < 77.5 && a > 40.0, "{a}");
+        // ... and further still when it came at a moment that mattered.
+        let b = game_accuracy(&[(100.0, 1.0), (100.0, 1.0), (100.0, 1.0), (10.0, 12.0)]);
+        assert!(b < a - 15.0, "{b} vs {a}");
+    }
+
+    #[test]
+    fn weights_follow_the_swings() {
+        assert!(move_weights(&[50.0]).is_empty());
+        // A quiet game: every weight at the floor.
+        let flat = move_weights(&[50.0; 21]);
+        assert_eq!(flat.len(), 20);
+        assert!(flat.iter().all(|&w| w == 0.5));
+        // A swing in the middle weighs the moves around it most.
+        let mut curve = vec![50.0; 11];
+        curve.extend([20.0; 10]);
+        let w = move_weights(&curve);
+        assert_eq!(w.len(), 20);
+        assert!(w[10] > 5.0 && w[0] == 0.5 && w[19] == 0.5, "{w:?}");
     }
 
     #[test]

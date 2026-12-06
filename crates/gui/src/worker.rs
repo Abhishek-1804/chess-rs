@@ -23,6 +23,8 @@ pub struct SearchJob {
     pub pos: Position,
     pub history: Vec<u64>,
     pub depth: u32,
+    /// Most time to spend (the bot playing with a clock).
+    pub movetime: Option<std::time::Duration>,
     pub threads: usize,
     pub stop: Arc<AtomicBool>,
 }
@@ -116,9 +118,15 @@ fn worker(mut engine: Engine, rx: Receiver<Request>, tx: Sender<Response>, wake:
                 }
                 engine.set_threads(job.threads);
                 let id = job.id;
-                let result = engine.search(&job.pos, &job.history, &Limits::depth(job.depth), &job.stop, |info| {
-                    send(Response::Info { id, info: info.clone() });
-                });
+                let result = engine.search(
+                    &job.pos,
+                    &job.history,
+                    &Limits { movetime: job.movetime, ..Limits::depth(job.depth) },
+                    &job.stop,
+                    |info| {
+                        send(Response::Info { id, info: info.clone() });
+                    },
+                );
                 send(Response::Done { id, purpose: job.purpose, result });
             }
             Request::Shutdown => break,

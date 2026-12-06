@@ -43,8 +43,9 @@ start it with `--no-update-check`, or set the environment variable `CHESS_RS_NO_
 
 ### Where your games are kept
 
-Every game is saved automatically as a small text file (PGN, a few KB each). That is the only
-thing chess-rs stores on your computer:
+Every game is saved automatically as a small text file (PGN, a few KB each). Apart from those,
+chess-rs keeps only your preferences (board options and clock), in a small `settings.json` next to
+the games folder:
 
 | System | Saved games |
 |---|---|
@@ -53,9 +54,16 @@ thing chess-rs stores on your computer:
 | Windows | `%APPDATA%\chess-rs\data\games` |
 
 To keep them somewhere else (for example on a USB stick), set the environment variable
-`CHESS_RS_DATA_DIR` to that folder; the app then uses `<folder>/games`. To uninstall, delete
-the app (Linux: `./install.sh --uninstall`), and delete the folder above if you don't want to
-keep your games.
+`CHESS_RS_DATA_DIR` to that folder; the app then uses `<folder>/games`.
+
+### Uninstalling
+
+Open **About chess-rs** at the bottom of the Play tab's side panel and click **Uninstall
+chess-rs…**. The app lists exactly what it will delete, then removes it: the app itself,
+`chess-cli`, the app-menu entry and icon (Linux), your saved games and your settings. Tick
+*Keep my saved games* to keep them. Only files chess-rs put there are deleted; folders go only
+if nothing else is in them. `chess-cli uninstall` does the same from a terminal (it only lists
+what would go until you add `--yes`).
 
 ## What's there and what's next
 
@@ -75,10 +83,13 @@ keep your games.
 | 🔌 | Standard engine protocol (UCI), so other chess programs can use the engine | ✅ |
 | 🔔 | A notice when a new version is out, with a link to download it | ✅ |
 | 📦 | Downloads for Windows, macOS and Linux | ✅ |
+| ⏱ | Clocks: Blitz and Rapid buttons (3+2, 5 min, 10 min, …) or a custom one, also online | ✅ |
+| ⏩ | Pre-moves | ✅ |
+| ⚙️ | Remembered board options: hide the evaluation bar, always promote to a queen | ✅ |
+| 🗑 | Uninstall button | ✅ |
 | 🐣 | Easier bots for beginners (below 1300) | Planned |
-| ⏱ | Clocks and time controls (blitz, rapid, increment) | Planned |
 | 🔁 | Rematch after an online game | Planned |
-| ⚙️ | Saved settings, board themes | Planned |
+| 🎨 | Board themes and piece sets | Planned |
 | 🧪 | Free analysis board with a live evaluation bar | Planned |
 
 ## Playing
@@ -90,7 +101,20 @@ game ends, a card offers **Play again** or **Review game**.
 
 - **Move**: click a piece, then click a destination, or drag and drop. Legal moves show as dots and capture targets as rings.
   Moves slide into place (turn this off with *Animate moves*).
-- **Promotion**: a picker lets you choose queen, rook, bishop or knight.
+- **Promotion**: a picker lets you choose queen, rook, bishop or knight. Turn on *Always
+  promote to a queen* (under *Board options*) to skip it.
+- **Pre-moves**: on the opponent's turn, make your next move anyway. It shows in red and is
+  played the moment it's your turn, if it's legal then (a pawn reaching the last rank becomes a
+  queen). Right-click the board or press Esc to cancel it; turn pre-moves off under *Board options*.
+- **Clocks**: under *Set up a game*, pick a time control: Blitz (3 min, 3 | 2, 5 min, 5 | 3),
+  Rapid (10 min, 10 | 5, 15 | 10, 30 min), Off, or Custom (up to 180 minutes and 60 seconds per
+  move). "3 | 2" means 3 minutes each plus 2 seconds after every move. The clocks start once both
+  sides have moved; whoever runs out of time loses, unless the other side has too little
+  material to ever checkmate (then it's a draw). The bot thinks within its time too. Online, the
+  host's choice applies to both players.
+- **Evaluation bar**: the bar beside the board shows who is better according to the bot's
+  latest search. Turn it off under *Board options* if you'd rather not know while playing.
+  Board options and the clock are remembered for next time.
 - **Mark up the board**: right-click a square to circle it, or right-drag to draw an arrow.
   They are green; hold Shift for red, Alt for blue, or both for yellow. Drawing the same one
   again removes it. A left click on the board, or the next move, clears them.
@@ -115,7 +139,7 @@ game ends, a card offers **Play again** or **Review game**.
 | F | Flip board |
 | Space | Bot: move now |
 | ← / → / Home / End | Review game history |
-| Esc | Deselect / cancel promotion |
+| Esc | Deselect / cancel promotion / cancel the pre-move |
 
 ### How strong is the bot?
 
@@ -184,7 +208,10 @@ Open **Game Review** (from the Play tab's *Game review* button, or **Review** in
 tab). The engine analyses every position and shows:
 
 - the **opening** the game followed;
-- an **accuracy** score per player (a published accuracy formula on win-percentage loss);
+- an **accuracy** score per player: each move's accuracy comes from a published formula on how
+  much it lowered the player's winning chances, and the game score weighs the moves that decided
+  the game more than quiet ones (the average of that weighted mean and the harmonic mean), so a
+  game lost to one blunder doesn't score 90%;
 - a rating for every move: **Brilliant** (a sound piece sacrifice), **Great** (the only good
   move), **Best**, **Excellent**, **Good**, **Inaccuracy**, **Mistake**, **Miss** (failing to
   punish an opponent's error), **Blunder** and **Forced**. These use chess.com's
@@ -204,6 +231,7 @@ so reopening a reviewed game is instant and other chess tools can read them.
 chess-rs --depth 18 --color black
 chess-rs --fen "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1"
 chess-rs --mode bot-vs-bot
+chess-rs --clock 5+3            # play with a clock (minutes + seconds per move); --clock off for none
 chess-rs --elo                  # estimated Elo of every depth
 chess-rs --no-update-check      # don't check for a newer version
 chess-rs --version
@@ -238,6 +266,26 @@ chess-cli hint --moves "e4 e5" --depth 8            # what the Hint button would
 threefold repetition, the fifty-move rule and insufficient material. An illegal move stops with
 an error naming it (`move 3 (Ke3): illegal move`). The bot's strength is `--depth` (1 to 40) or
 `--elo`, which picks the matching depth. With `--threads 1` the bot's answer is the same every time.
+
+### Clocks: `time-controls` and `bot --clock`
+
+```sh
+chess-cli time-controls --json                           # the app's Blitz and Rapid presets, and the custom limits
+chess-cli bot --moves "e4 e5" --clock 3+2 --time-left 40  # the bot's move with 40 s left on a 3+2 clock
+```
+
+With `--clock`, the bot keeps to the same share of its time as in the app; `--json` adds
+`time_budget_ms`, `time_ms` and `reached_depth`. Saved games record the clock in the standard
+`TimeControl` tag, and a game lost on time reports the result `timeout` (or
+`timeout_vs_insufficient_material` when it's a draw).
+
+### Uninstalling: `uninstall`
+
+```sh
+chess-cli uninstall                  # list what would be deleted (nothing is touched)
+chess-cli uninstall --yes            # delete it: chess-rs, chess-cli, menu entry, games, settings
+chess-cli uninstall --keep-games --yes
+```
 
 ### Saved games: `games`
 

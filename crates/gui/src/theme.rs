@@ -126,6 +126,9 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     Frame::new().fill(WELL).corner_radius(10).inner_margin(Margin::same(3)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+        // The buttons share the width evenly; little side padding, so narrow
+        // ones (five to a row) still fit their labels.
+        ui.spacing_mut().button_padding.x = 2.0;
         let per_row = per_row.max(1);
         let w = (ui.available_width() - 3.0 * (per_row as f32 - 1.0)) / per_row as f32;
         for row in options.chunks(per_row) {

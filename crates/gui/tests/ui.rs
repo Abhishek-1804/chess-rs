@@ -30,6 +30,10 @@ fn cfg() -> AppConfig {
         network: Network::local(),
         sounds: false,
         check_updates: false,
+        settings: None,
+        time_control: None,
+        program: None,
+        share_dir: None,
     }
 }
 
@@ -335,6 +339,19 @@ fn render_screenshots() {
         h.step();
     }
     h.render().unwrap().save(shots_dir().join("05-checkmate.png")).unwrap();
+
+    // A clock, and a pre-move waiting for the bot.
+    let tc = chess_rs::clock::TimeControl::minutes(3, 2);
+    let mut h =
+        harness_with(AppConfig { time_control: Some(Some(tc)), bot_delay: Duration::from_secs(3), ..cfg() }, true);
+    play_san(&mut h, &["e4"]);
+    wait(&mut h, "bot reply", |a| a.game.ply_count() == 2);
+    play_san(&mut h, &["Nf3"]);
+    drag_piece(&mut h, "f1", "c4");
+    for _ in 0..4 {
+        h.step();
+    }
+    h.render().unwrap().save(shots_dir().join("11-clock-and-premove.png")).unwrap();
 }
 
 #[test]
@@ -701,9 +718,14 @@ fn online_game_between_two_apps() {
     assert!(app(&black).board.flipped, "Black sees the board from their side");
     assert!(app(&black).status_text().starts_with("Opponent's move"));
 
-    // Black can't move on White's turn, and nobody gets hints or take-backs.
+    // Black can't move on White's turn (it becomes a pre-move, cancelled here),
+    // and nobody gets hints or take-backs.
     drag_piece(&mut black, "e7", "e5");
     assert_eq!(app(&black).game.ply_count(), 0);
+    assert!(app(&black).premove.is_some());
+    black.key_press(egui::Key::Escape);
+    black.step();
+    assert!(app(&black).premove.is_none());
     app_mut(&mut white).request_hint();
     assert!(app(&white).hint.is_none() && app(&white).last_search.is_none());
 
@@ -875,4 +897,228 @@ fn each_kind_of_move_gets_its_sound() {
     drag_piece(&mut h, "d1", "d8");
     h.step();
     assert_eq!(app(&h).last_sound, Some(Sound::GameEnd { lost: false }));
+}
+
+// ---------------------------------------------------------------- options, clocks, pre-moves, uninstall
+
+#[test]
+fn the_evaluation_bar_can_be_hidden() {
+    let mut h = harness(cfg());
+    let with_bar = app(&h).board.rect;
+    app_mut(&mut h).show_eval_bar = false;
+    h.step();
+    h.step();
+    let without = app(&h).board.rect;
+    assert!(without.min.x < with_bar.min.x - 10.0, "the board moves into the bar's room: {with_bar:?} -> {without:?}");
+    // Still playable.
+    drag_piece(&mut h, "e2", "e4");
+    assert_eq!(app(&h).game.ply_count().min(1), 1);
+}
+
+#[test]
+fn auto_queen_skips_the_promotion_choice() {
+    let fen = "8/4P3/8/8/8/8/k7/4K3 w - - 0 1";
+    let mut h = harness(AppConfig { fen: Some(fen.into()), mode: Mode::HumanVsHuman, ..cfg() });
+    app_mut(&mut h).auto_queen = true;
+    drag_piece(&mut h, "e7", "e8");
+    assert!(app(&h).promotion.is_none(), "no dialog");
+    assert_eq!(app(&h).game.san_moves(), ["e8=Q"]);
+}
+
+#[test]
+fn premoves_play_as_soon_as_it_is_your_turn() {
+    let mut h = harness(AppConfig { bot_delay: Duration::from_millis(600), ..cfg() });
+    drag_piece(&mut h, "e2", "e4");
+    assert_eq!(app(&h).game.ply_count(), 1);
+    // The bot is to move: line up Nf3.
+    assert!(app(&h).premove_allowed());
+    drag_piece(&mut h, "g1", "f3");
+    let (g1, f3) = (parse_sq("g1").unwrap(), parse_sq("f3").unwrap());
+    assert_eq!(app(&h).premove, Some((g1, f3)));
+    assert_eq!(app(&h).game.ply_count(), 1, "not played yet");
+    // Esc cancels it; make it again.
+    h.key_press(egui::Key::Escape);
+    h.step();
+    assert_eq!(app(&h).premove, None);
+    drag_piece(&mut h, "g1", "f3");
+    assert_eq!(app(&h).premove, Some((g1, f3)));
+    wait(&mut h, "bot reply and the pre-move", |a| a.game.ply_count() >= 3);
+    assert_eq!(app(&h).game.san_moves()[2], "Nf3");
+    assert_eq!(app(&h).premove, None);
+
+    // Turned off: moving on the bot's turn does nothing.
+    wait(&mut h, "bot's second move", |a| a.game.ply_count() == 4);
+    app_mut(&mut h).premoves = false;
+    play_san(&mut h, &["Nc3"]);
+    assert!(!app(&h).premove_allowed());
+    drag_piece(&mut h, "f1", "c4");
+    assert_eq!(app(&h).premove, None);
+}
+
+#[test]
+fn clocks_count_down_and_flag() {
+    use chess_rs::clock::TimeControl;
+    let mut h = harness(AppConfig { mode: Mode::HumanVsHuman, ..cfg() });
+    assert!(app(&h).clock.is_none(), "no clock by default");
+    // A preset button before the first move sets the clock of this game.
+    click_button(&mut h, "3 | 2");
+    assert_eq!(app(&h).time_control, Some(TimeControl::minutes(3, 2)));
+    let clock = app(&h).clock.clone().unwrap();
+    assert_eq!(clock.control, TimeControl::minutes(3, 2));
+    assert_eq!(clock.running(), None, "not before the first moves");
+    play_san(&mut h, &["e4", "e5"]);
+    assert_eq!(app(&h).clock.as_ref().unwrap().running(), Some(Color::White));
+    play_san(&mut h, &["Nf3"]);
+    let c = app(&h).clock.clone().unwrap();
+    assert_eq!(c.running(), Some(Color::Black));
+    let white = c.left(Color::White, Instant::now());
+    assert!(white > Duration::from_secs(181) && white <= Duration::from_secs(182), "increment added: {white:?}");
+    assert!(app(&h).current_pgn().to_pgn().contains("[TimeControl \"180+2\"]"));
+
+    // Custom: a tiny clock runs out.
+    click_button(&mut h, "Custom");
+    assert!(app(&h).status_text().contains("to move"));
+    app_mut(&mut h).set_time_control(Some(TimeControl::parse("0.02+0").unwrap())); // 1.2 seconds
+    app_mut(&mut h).new_game();
+    play_san(&mut h, &["d4", "d5"]);
+    wait(&mut h, "White's flag", |a| a.game.result().is_some());
+    assert_eq!(app(&h).game.result(), Some(GameResult::Timeout { winner: Color::Black }));
+    assert!(app(&h).current_pgn().to_pgn().contains("ran out of time"));
+
+    // A lone king can't win on time.
+    let fen = "4k3/8/8/8/8/8/4P3/4K3 b - - 0 1";
+    app_mut(&mut h).load_fen(fen).unwrap();
+    play_san(&mut h, &["Kd7", "e3"]);
+    wait(&mut h, "Black's flag", |a| a.game.result().is_some());
+    assert_eq!(app(&h).game.result(), Some(GameResult::Timeout { winner: Color::White }));
+    app_mut(&mut h).load_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
+    play_san(&mut h, &["Kd1", "Kd8"]);
+    wait(&mut h, "White's flag", |a| a.game.result().is_some());
+    assert_eq!(app(&h).game.result(), Some(GameResult::TimeoutVsInsufficientMaterial));
+}
+
+#[test]
+fn the_bot_keeps_to_its_clock() {
+    use chess_rs::clock::TimeControl;
+    let cfg = AppConfig {
+        depth: 40,
+        mode: Mode::BotVsBot,
+        threads: 2,
+        time_control: Some(Some(TimeControl::parse("0.1+0").unwrap())), // 6 seconds each
+        ..cfg()
+    };
+    let mut h = harness(cfg);
+    // Depth 40 would take forever; with 6 seconds each the clock decides.
+    wait(&mut h, "a few bot moves", |a| a.game.ply_count() >= 8 || a.game.result().is_some());
+    let c = app(&h).clock.clone().unwrap();
+    let now = Instant::now();
+    assert!(c.left(Color::White, now) > Duration::ZERO && c.left(Color::Black, now) > Duration::ZERO);
+}
+
+#[test]
+fn online_games_share_the_hosts_clock() {
+    use chess_rs::clock::TimeControl;
+    let network = Network::local();
+    let online = AppConfig { mode: Mode::Online, network, ..cfg() };
+    let tc = TimeControl::minutes(5, 3);
+    let mut host = harness(AppConfig { side: SidePick::White, time_control: Some(Some(tc)), ..online.clone() });
+    let mut guest = harness(online);
+    click_button(&mut host, "Host game");
+    app_mut(&mut guest).online_code_input = app(&host).online_code().unwrap();
+    click_button(&mut guest, "Join");
+    wait_both(&mut host, &mut guest, "connected with a clock", |h, g| {
+        h.online_state == OnlineState::Playing && g.clock.is_some() && h.clock.is_some()
+    });
+    assert_eq!(app(&guest).clock.as_ref().unwrap().control, tc);
+    for (i, (from, to)) in [("e2", "e4"), ("e7", "e5"), ("g1", "f3")].iter().enumerate() {
+        let (mover, other) = if i % 2 == 0 { (&mut host, &mut guest) } else { (&mut guest, &mut host) };
+        drag_piece(mover, from, to);
+        wait_both(mover, other, "move to arrive", |_, o| o.game.ply_count() == i + 1);
+    }
+    // The guest knows White's time exactly: White's own report, with the increment.
+    let white = app(&guest).clock.as_ref().unwrap().left(Color::White, Instant::now());
+    assert!(white > Duration::from_secs(300) && white <= Duration::from_secs(303), "{white:?}");
+    assert_eq!(app(&guest).clock.as_ref().unwrap().running(), Some(Color::Black));
+
+    // The guest pre-moves; it goes out the moment White's move arrives.
+    drag_piece(&mut guest, "b8", "c6");
+    wait_both(&mut host, &mut guest, "Black's move", |h, _| h.game.ply_count() == 4);
+    drag_piece(&mut guest, "g8", "f6");
+    assert!(app(&guest).premove.is_some());
+    drag_piece(&mut host, "f1", "c4");
+    wait_both(&mut host, &mut guest, "the pre-move to arrive", |h, _| h.game.ply_count() == 6);
+    assert_eq!(app(&host).game.san_moves()[5], "Nf6");
+
+    // Running out of time online: the flagged player's app ends it for both.
+    let short = TimeControl::parse("0.01+0").unwrap();
+    app_mut(&mut host).clock = Some(chess_rs::clock::Clock::new(short));
+    wait_both(&mut host, &mut guest, "flag", |h, g| h.game.result().is_some() && g.game.result().is_some());
+    let lost = Some(GameResult::Timeout { winner: Color::Black });
+    assert_eq!(app(&host).game.result(), lost);
+    assert_eq!(app(&guest).game.result(), lost);
+}
+
+#[test]
+fn settings_are_kept_between_runs() {
+    let dir = temp_games_dir("settings");
+    let path = dir.join("settings.json");
+    let cfg = AppConfig { settings: Some(path.clone()), ..cfg() };
+    let mut h = harness(cfg.clone());
+    assert!(app(&h).show_eval_bar && !app(&h).auto_queen);
+    assert!(!path.exists(), "nothing written until something changes");
+    app_mut(&mut h).show_eval_bar = false;
+    app_mut(&mut h).auto_queen = true;
+    click_button(&mut h, "10 | 5");
+    h.step();
+    assert!(path.exists());
+    let h2 = harness(cfg);
+    assert!(!app(&h2).show_eval_bar && app(&h2).auto_queen);
+    assert_eq!(app(&h2).time_control, Some(chess_rs::clock::TimeControl::minutes(10, 5)));
+    assert!(app(&h2).clock.is_some(), "new games start with the saved clock");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn uninstall_removes_the_app_games_and_settings() {
+    let root = temp_games_dir("uninstall");
+    let pkg = root.join("chess-rs-0.1.0-linux-x86_64");
+    std::fs::create_dir_all(&pkg).unwrap();
+    for f in ["chess-rs", "chess-cli", "README.txt", "LICENSE"] {
+        std::fs::write(pkg.join(f), "x").unwrap();
+    }
+    let data = root.join("chess-rs");
+    let games = data.join("games");
+    let cfg = AppConfig {
+        games_dir: Some(games.clone()),
+        settings: Some(data.join("settings.json")),
+        program: Some(pkg.join("chess-rs")),
+        ..cfg()
+    };
+    let mut h = harness(cfg);
+    play_san(&mut h, &["e4"]);
+    wait(&mut h, "bot reply", |a| a.game.ply_count() == 2);
+    app_mut(&mut h).show_eval_bar = false; // writes settings.json
+    h.step();
+    assert!(games.read_dir().unwrap().count() == 1 && data.join("settings.json").exists());
+
+    app_mut(&mut h).open_uninstall();
+    h.step();
+    h.step();
+    assert_eq!(app(&h).uninstall.as_ref().unwrap().games, 1);
+    // Keeping the games takes them off the list.
+    app_mut(&mut h).set_uninstall_keep_games(true);
+    assert_eq!(app(&h).uninstall.as_ref().unwrap().plan.games, 0);
+    app_mut(&mut h).set_uninstall_keep_games(false);
+    h.step();
+    click_button(&mut h, "Uninstall");
+    assert!(app(&h).uninstall.as_ref().unwrap().report.is_some());
+    h.get_by_label("chess-rs has been removed");
+    assert!(!pkg.exists(), "program folder gone");
+    assert!(!data.exists(), "games and settings gone");
+    // Nothing is written back afterwards.
+    app_mut(&mut h).show_eval_bar = true;
+    play_san(&mut h, &["Nf3"]);
+    h.step();
+    assert!(!data.exists());
+    let _ = std::fs::remove_dir_all(&root);
 }

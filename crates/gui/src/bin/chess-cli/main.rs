@@ -24,8 +24,10 @@ use chess_engine::{
     Color, Engine, Game, GameResult, Limits, Move, PieceType, Position, SearchInfo, SearchResult, default_threads,
     openings, parse_move,
 };
+use chess_rs::clock::{self, TimeControl};
 use chess_rs::default_games_dir;
 use chess_rs::library::GameLibrary;
+use chess_rs::uninstall::{self, DataFiles};
 use json::Json;
 
 const USAGE: &str = "\
@@ -55,6 +57,9 @@ PLAYING A GAME
                           to --depth, or the depth for --elo. Shows the game after it.
       --depth <N>         bot strength in plies, 1-40                     [default: 12]
       --elo <ELO>         pick the depth that plays at about this Elo instead
+      --clock <TC>        play with a clock, as the app does: the bot keeps to a share
+                          of its time (TC is minutes+seconds per move, e.g. 3+2)
+      --time-left <S>     the bot's time left, in seconds        [default: all of TC]
   hint                    The move the app's Hint button suggests (same search as bot,
                           but the game is shown as it is, not after the move).
 
@@ -74,12 +79,23 @@ ANALYSIS
                           N moves, and what is the first move?
   opening                 The opening's name and ECO code (also shown by state).
 
+  time-controls           The clock settings the app offers (Blitz and Rapid), and
+                          how to give a custom one.
+
 SAVED GAMES (the app's Games tab)
   games list              Every saved game, newest first.
   games show <N | FILE>   One game as PGN (N = number from 'games list').
   games delete <N | FILE> --yes
                           Delete a saved game. --yes is required.
       --games-dir <DIR>   where games are kept   [default: the app's games folder]
+
+THE APP
+  uninstall               Remove chess-rs from this computer, as the app's Uninstall
+                          button does: chess-rs and chess-cli, the app-menu entry and
+                          icon (Linux), saved games and settings. Without --yes it
+                          only lists what would be deleted.
+      --keep-games        leave the saved games
+      --yes               really delete
 
 ENGINE
   version                 This version of chess-rs.
@@ -143,6 +159,9 @@ struct Opts {
     out: Option<String>,
     games_dir: Option<PathBuf>,
     yes: bool,
+    keep_games: bool,
+    clock: Option<TimeControl>,
+    time_left: Option<f64>,
     json: bool,
     help: bool,
     positional: Vec<String>,
@@ -165,6 +184,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         out: None,
         games_dir: None,
         yes: false,
+        keep_games: false,
+        clock: None,
+        time_left: None,
         json: false,
         help: false,
         positional: vec![],
@@ -176,6 +198,15 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "-h" | "--help" => o.help = true,
             "--json" => o.json = true,
             "--yes" | "-y" => o.yes = true,
+            "--keep-games" => o.keep_games = true,
+            "--clock" => o.clock = Some(TimeControl::parse(&val("--clock")?).map_err(|e| format!("--clock: {e}"))?),
+            "--time-left" => {
+                let t: f64 = val("--time-left")?.parse().map_err(|_| "--time-left must be a number of seconds")?;
+                if !(t > 0.0 && t.is_finite()) {
+                    return Err("--time-left must be more than 0 seconds".into());
+                }
+                o.time_left = Some(t);
+            }
             "--fen" => o.fen = Some(val("--fen")?),
             "--pgn" => o.pgn = Some(val("--pgn")?),
             "--moves" | "-m" => o.moves = Some(val("--moves")?),
@@ -222,6 +253,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     }
     if o.fen.is_some() && o.pgn.is_some() {
         return Err("use --fen or --pgn, not both".into());
+    }
+    if o.time_left.is_some() && o.clock.is_none() {
+        return Err("--time-left goes with --clock".into());
     }
     Ok(o)
 }
@@ -291,6 +325,8 @@ fn result_reason(r: &GameResult) -> &'static str {
         GameResult::ThreefoldRepetition => "threefold_repetition",
         GameResult::InsufficientMaterial => "insufficient_material",
         GameResult::Agreement => "agreement",
+        GameResult::Timeout { .. } => "timeout",
+        GameResult::TimeoutVsInsufficientMaterial => "timeout_vs_insufficient_material",
     }
 }
 
@@ -768,6 +804,76 @@ fn cmd_games(opts: &Opts) -> Result<String, String> {
     }
 }
 
+fn time_control_json(tc: &TimeControl) -> Json {
+    Json::obj(vec![
+        ("code", tc.code().into()),
+        ("label", tc.label().into()),
+        ("category", tc.category().into()),
+        ("base_seconds", tc.base.as_secs().into()),
+        ("increment_seconds", tc.increment.as_secs().into()),
+    ])
+}
+
+fn cmd_uninstall(opts: &Opts) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("can't find this program: {e}"))?;
+    let mut data = DataFiles::this_computer();
+    if let Some(dir) = &opts.games_dir {
+        data.games_dir = Some(dir.clone());
+    }
+    let plan = uninstall::plan(&exe, &data, opts.keep_games);
+    let report = opts.yes.then(|| uninstall::run(&plan));
+    let paths = |v: &[PathBuf]| Json::arr(v.iter(), |p| p.display().to_string().into());
+    if opts.json {
+        let mut fields = vec![
+            ("dry_run", (!opts.yes).into()),
+            ("files", paths(&plan.items())),
+            ("folders_if_empty", paths(&plan.dirs)),
+            ("saved_games", plan.games.into()),
+            ("note", Json::opt(plan.note.as_ref(), |n| n.as_str().into())),
+        ];
+        if let Some(r) = &report {
+            fields.push(("removed", paths(&r.removed)));
+            fields.push(("removed_after_exit", paths(&r.after_exit)));
+            fields.push((
+                "failed",
+                Json::arr(r.failed.iter(), |(p, e)| {
+                    Json::obj(vec![("path", p.display().to_string().into()), ("error", e.as_str().into())])
+                }),
+            ));
+        }
+        return Ok(Json::obj(fields).to_string());
+    }
+    let mut s = String::new();
+    let items = plan.items();
+    match &report {
+        None if items.is_empty() => s += "Nothing of chess-rs to remove here.\n",
+        None => s += "Uninstalling would delete:\n",
+        Some(_) => s += "Deleted:\n",
+    }
+    for p in &items {
+        s += &format!("  {}\n", p.display());
+    }
+    if plan.games > 0 {
+        s += &format!("({} of these are saved games)\n", plan.games);
+    }
+    if let Some(n) = &plan.note {
+        s += &format!("{n}\n");
+    }
+    match report {
+        None => s += "Nothing was deleted: add --yes to uninstall (--keep-games keeps your games).",
+        Some(r) => {
+            for (p, e) in &r.failed {
+                s += &format!("could not delete {}: {e}\n", p.display());
+            }
+            if !r.after_exit.is_empty() {
+                s += "The program itself is deleted a moment after this command ends.\n";
+            }
+            s += "chess-rs is uninstalled.";
+        }
+    }
+    Ok(s)
+}
+
 fn tags_json(pgn: &PgnGame) -> Json {
     let keys = [
         "Event",
@@ -778,6 +884,7 @@ fn tags_json(pgn: &PgnGame) -> Json {
         "Black",
         "Result",
         "Termination",
+        "TimeControl",
         "WhiteAccuracy",
         "BlackAccuracy",
         "FEN",
@@ -819,7 +926,12 @@ fn run(cmd: &str, opts: &Opts) -> Result<String, String> {
             let engine = Engine::new(opts.hash, opts.threads);
             let stop = AtomicBool::new(false);
             let pos = *game.position();
-            let r = engine.search(&pos, &game.history_hashes(), &Limits::depth(depth), &stop, |_| {});
+            let budget = opts.clock.map(|tc| {
+                let left = opts.time_left.map_or(tc.base, std::time::Duration::from_secs_f64);
+                tc.bot_budget(left)
+            });
+            let limits = Limits { movetime: budget, ..Limits::depth(depth) };
+            let r = engine.search(&pos, &game.history_hashes(), &limits, &stop, |_| {});
             let m = r.best_move.ok_or("no legal move")?;
             let san = to_san(&pos, m);
             if cmd == "bot" {
@@ -833,6 +945,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<String, String> {
                     ("elo", estimated_elo(depth).elo.into()),
                     ("pv", Json::arr(line_to_san(&pos, &r.pv), Json::from)),
                     ("nodes", r.nodes.into()),
+                    ("reached_depth", r.depth.into()),
+                    ("time_budget_ms", Json::opt(budget, |b| (b.as_millis() as u64).into())),
+                    ("time_ms", (r.time.as_millis() as u64).into()),
                     ("state", state_json(&game)),
                 ])
                 .to_string());
@@ -845,11 +960,41 @@ fn run(cmd: &str, opts: &Opts) -> Result<String, String> {
                 estimated_elo(depth).elo,
                 line_to_san(&pos, &r.pv).join(" ")
             );
+            if let Some(b) = budget {
+                s += &format!(
+                    "clock: {:.2}s to think, used {:.2}s, reached depth {}\n",
+                    b.as_secs_f64(),
+                    r.time.as_secs_f64(),
+                    r.depth
+                );
+            }
             if cmd == "bot" {
                 s += &format!("\nafter {san}:\n{}", state_text(&game));
             }
             Ok(s)
         }
+        "time-controls" => {
+            if json {
+                return Ok(Json::obj(vec![
+                    ("presets", Json::arr(clock::PRESETS.iter(), time_control_json)),
+                    ("custom_max_minutes", clock::MAX_MINUTES.into()),
+                    ("custom_max_increment_seconds", clock::MAX_INCREMENT.into()),
+                ])
+                .to_string());
+            }
+            let mut s = String::from("The app's time controls (minutes each + seconds added per move):\n");
+            for tc in clock::PRESETS {
+                s += &format!("  {:<6} {:<7} {}\n", tc.code(), tc.label(), tc.category());
+            }
+            s += &format!(
+                "Custom: up to {} minutes and {} seconds per move. No clock is the default.\n\
+                 Use one with: chess-rs --clock 3+2, or chess-cli bot --clock 3+2 --time-left 95",
+                clock::MAX_MINUTES,
+                clock::MAX_INCREMENT
+            );
+            Ok(s)
+        }
+        "uninstall" => cmd_uninstall(opts),
         "review" => cmd_review(opts),
         "games" => cmd_games(opts),
         "elo" => {

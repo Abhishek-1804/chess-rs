@@ -19,12 +19,21 @@ pub enum GameResult {
     InsufficientMaterial,
     /// Both players agreed to a draw (offered and accepted).
     Agreement,
+    /// The loser's clock ran out.
+    Timeout {
+        winner: Color,
+    },
+    /// A clock ran out, but the other side has too little material to ever
+    /// checkmate, so it's a draw.
+    TimeoutVsInsufficientMaterial,
 }
 
 impl GameResult {
     pub fn winner(&self) -> Option<Color> {
         match *self {
-            GameResult::Checkmate { winner } | GameResult::Resignation { winner } => Some(winner),
+            GameResult::Checkmate { winner } | GameResult::Resignation { winner } | GameResult::Timeout { winner } => {
+                Some(winner)
+            }
             _ => None,
         }
     }
@@ -47,6 +56,12 @@ impl GameResult {
             GameResult::ThreefoldRepetition => "Draw by threefold repetition".into(),
             GameResult::InsufficientMaterial => "Draw by insufficient material".into(),
             GameResult::Agreement => "Draw by agreement".into(),
+            GameResult::Timeout { winner } => {
+                format!("{} ran out of time — {} wins", winner.flip().name(), winner.name())
+            }
+            GameResult::TimeoutVsInsufficientMaterial => {
+                "Draw: time ran out, but the other side can't checkmate".into()
+            }
         }
     }
 }
@@ -59,6 +74,8 @@ pub struct Game {
     sans: Vec<String>,
     resigned: Option<Color>,
     draw_agreed: bool,
+    /// The side whose clock ran out.
+    flagged: Option<Color>,
 }
 
 impl Default for Game {
@@ -77,7 +94,14 @@ impl Game {
     }
 
     pub fn from_position(pos: Position) -> Self {
-        Game { positions: vec![pos], moves: Vec::new(), sans: Vec::new(), resigned: None, draw_agreed: false }
+        Game {
+            positions: vec![pos],
+            moves: Vec::new(),
+            sans: Vec::new(),
+            resigned: None,
+            draw_agreed: false,
+            flagged: None,
+        }
     }
 
     #[inline]
@@ -141,6 +165,7 @@ impl Game {
     pub fn undo(&mut self) -> Option<Move> {
         self.resigned = None;
         self.draw_agreed = false;
+        self.flagged = None;
         let m = self.moves.pop()?;
         self.sans.pop();
         self.positions.pop();
@@ -150,6 +175,14 @@ impl Game {
     pub fn resign(&mut self, side: Color) {
         if self.result().is_none() {
             self.resigned = Some(side);
+        }
+    }
+
+    /// `side`'s clock ran out: they lose, unless the opponent could never
+    /// checkmate (then it's a draw).
+    pub fn time_out(&mut self, side: Color) {
+        if self.result().is_none() {
+            self.flagged = Some(side);
         }
     }
 
@@ -173,6 +206,14 @@ impl Game {
         }
         if self.draw_agreed {
             return Some(GameResult::Agreement);
+        }
+        if let Some(side) = self.flagged {
+            let winner = side.flip();
+            return Some(if can_ever_mate(self.position(), winner) {
+                GameResult::Timeout { winner }
+            } else {
+                GameResult::TimeoutVsInsufficientMaterial
+            });
         }
         let pos = self.position();
         if legal_moves(pos).is_empty() {
@@ -234,4 +275,12 @@ impl Game {
         out.push('\n');
         out
     }
+}
+
+/// Could `side` ever checkmate with what it has left? Not with a lone king, or
+/// a king and a single knight or bishop (the usual rule when a clock runs out).
+pub fn can_ever_mate(pos: &Position, side: Color) -> bool {
+    use PieceType::*;
+    let count = |k: PieceType| pos.pieces(side, k).count_ones();
+    count(Pawn) + count(Rook) + count(Queen) > 0 || count(Knight) + count(Bishop) >= 2
 }

@@ -135,7 +135,7 @@ pub fn run_on(network: Network, args: &[String]) -> Result<(), String> {
                 }
             }
             let me = crate::app::resolve_side(side);
-            let net = OnlineHandle::host(network, me.flip(), fen, || {});
+            let net = OnlineHandle::host(network, me.flip(), fen, None, || {});
             say(format!("Hosting a game (you play {}). Your game code is:\n", me.name()));
             say(format!("    {}\n", net.code()));
             say("Give it to your opponent. They enter it in the chess-rs app (Mode: Online, Join),");
@@ -244,7 +244,10 @@ impl Cli {
                 self.show();
                 self.prompt();
             }
-            NetEvent::Move { ply, uci } => {
+            NetEvent::Clock(tc) => {
+                say(format!("\nThe host set a {} clock; it runs in their app (the terminal has no clock).", tc.code()))
+            }
+            NetEvent::Move { ply, uci, .. } => {
                 let game = self.game.as_mut().ok_or("move before the game started")?;
                 let san = {
                     let before = *game.position();
@@ -259,6 +262,13 @@ impl Cli {
                     return Ok(Some(end));
                 }
                 self.prompt();
+            }
+            NetEvent::Flagged => {
+                if let Some(g) = &mut self.game {
+                    g.time_out(self.me.flip());
+                }
+                say("\nYour opponent ran out of time.");
+                return Ok(self.check_over());
             }
             NetEvent::Resigned => {
                 if let Some(g) = &mut self.game {
@@ -360,7 +370,7 @@ impl Cli {
                 let ply = game.ply_count();
                 let san = chess_engine::to_san(game.position(), m);
                 game.play(m).ok()?;
-                self.net.send(NetCmd::Move { ply, uci: m.to_uci() });
+                self.net.send(NetCmd::Move { ply, uci: m.to_uci(), left_ms: None });
                 // Moving declines an offer on the table.
                 if self.they_offer_draw {
                     self.they_offer_draw = false;

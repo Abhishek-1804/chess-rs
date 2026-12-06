@@ -17,6 +17,7 @@ const SELECTED: Color32 = Color32::from_rgba_unmultiplied_const(255, 170, 40, 15
 const HOVER: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 50);
 const MARKER: Color32 = Color32::from_rgba_unmultiplied_const(15, 35, 15, 70);
 const HINT: Color32 = Color32::from_rgba_unmultiplied_const(30, 110, 200, 200);
+const PREMOVE: Color32 = Color32::from_rgba_unmultiplied_const(200, 60, 40, 120);
 /// Rounding of the board's outer corners.
 const BOARD_RADIUS: u8 = 7;
 /// How long a piece takes to slide to its new square.
@@ -239,6 +240,8 @@ pub struct BoardView<'a> {
     pub arrows: &'a [(Move, Color32)],
     /// A rating badge (square, colour, symbol) on a square's corner.
     pub badge: Option<(Square, Color32, &'a str)>,
+    /// A pre-move waiting for the opponent's move (from, to).
+    pub premove: Option<(Square, Square)>,
 }
 
 /// Draw the board; returns a (from, to) pair when the user completes a move.
@@ -338,6 +341,10 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
     if let Some(m) = view.last_move {
         fill(m.from(), LAST_MOVE);
         fill(m.to(), LAST_MOVE);
+    }
+    if let Some((from, to)) = view.premove {
+        fill(from, PREMOVE);
+        fill(to, PREMOVE);
     }
     if let Some(sel) = state.selected {
         fill(sel, SELECTED);
@@ -510,6 +517,66 @@ pub fn eval_bar(ui: &mut Ui, height: f32, white_frac: f32, label: &str, flipped:
     };
     let label = label.trim_start_matches('+');
     p.text(at, anchor, label, FontId::proportional(10.5), color);
+}
+
+/// Squares `color`'s pieces could move to on some later turn, for pre-moves:
+/// each piece's moves on an empty board (pawns also capture diagonally, kings
+/// also castle from their home square). Whether the move is really legal is
+/// checked when it's played. Squares with a piece on them count as captures.
+pub fn premove_targets(pos: &Position, color: chess_engine::Color) -> Vec<Move> {
+    use chess_engine::types::flag;
+    let mut out = Vec::new();
+    let mut add = |from: Square, f: i8, r: i8| {
+        if (0..8).contains(&f) && (0..8).contains(&r) {
+            let to = make_sq(f as u8, r as u8);
+            let capture = pos.piece_on(to).is_some();
+            out.push(Move::new(from, to, if capture { flag::CAPTURE } else { flag::QUIET }));
+        }
+    };
+    let white = color == chess_engine::Color::White;
+    for from in 0..64u8 {
+        let Some(p) = pos.piece_on(from).filter(|p| p.color() == color) else { continue };
+        let (f, r) = (file_of(from) as i8, rank_of(from) as i8);
+        let rays: &[(i8, i8)] = match p.kind() {
+            PieceType::Pawn => {
+                let dir = if white { 1 } else { -1 };
+                add(from, f, r + dir);
+                if r == if white { 1 } else { 6 } {
+                    add(from, f, r + 2 * dir);
+                }
+                add(from, f - 1, r + dir);
+                add(from, f + 1, r + dir);
+                continue;
+            }
+            PieceType::Knight => {
+                for (df, dr) in [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)] {
+                    add(from, f + df, r + dr);
+                }
+                continue;
+            }
+            PieceType::King => {
+                for (df, dr) in [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)] {
+                    add(from, f + df, r + dr);
+                }
+                if f == 4 && r == if white { 0 } else { 7 } {
+                    add(from, 6, r);
+                    add(from, 2, r);
+                }
+                continue;
+            }
+            PieceType::Bishop => &[(1, 1), (1, -1), (-1, 1), (-1, -1)],
+            PieceType::Rook => &[(1, 0), (-1, 0), (0, 1), (0, -1)],
+            PieceType::Queen => &[(1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)],
+        };
+        for &(df, dr) in rays {
+            for k in 1..8 {
+                add(from, f + df * k, r + dr * k);
+            }
+        }
+    }
+    out.sort_by_key(|m| m.0);
+    out.dedup_by_key(|m| (m.from(), m.to()));
+    out
 }
 
 /// Promotion pieces in the order offered to the user.
