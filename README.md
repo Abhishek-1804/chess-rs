@@ -374,8 +374,8 @@ mise run play       # play!
 When run through mise, the app keeps `games/` in the project folder
 (`mise.toml` sets `CHESS_RS_DATA_DIR`), so development data stays out of your user folders.
 
-Local builds are tuned for your own CPU (`target-cpu=native` in `.cargo/config.toml`), so
-`target/release/chess-rs` may not run on another computer. Share the release downloads instead.
+On Intel/AMD, local builds are tuned for your own CPU (`target-cpu=native` in
+`.cargo/config.toml`), so `target/release/chess-rs` may not run on another computer. Share the release downloads instead.
 
 ### Tasks
 
@@ -484,8 +484,8 @@ Two crates in one Cargo workspace:
 | Search, 16 threads (Lazy SMP) | ~36–50 M nodes/s |
 | Benchmark, 8 positions at depth 14 | 3.5 s on 1 thread, 0.8 s on 16 threads |
 
-The release build uses fat LTO, `codegen-units = 1`, `panic = "abort"` and `target-cpu=native`
-(set in `.cargo/config.toml`).
+The release build uses fat LTO, `codegen-units = 1`, `panic = "abort"` and, on Intel/AMD,
+`target-cpu=native` (set in `.cargo/config.toml`).
 
 
 ### Testing
