@@ -418,12 +418,15 @@ To ship a version:
 1. **Try the packages.** `mise run dist` builds the one for your computer. For all platforms,
    run the *Release* workflow by hand (Actions → Release → Run workflow): it builds everything
    and keeps the packages as downloadable workflow artifacts, without creating a release.
-2. **Check the notes.** `mise run changelog` shows what the release notes will say. They are made from
-   the commit messages since the previous tag (subject as heading, body as details).
-3. **Tag.** Run `mise run version -- <new version>` (see [Version numbers](#version-numbers)), commit,
-   then `git tag v<version>` and push the tag. The workflow refuses a tag that isn't a semver
-   version or doesn't match `Cargo.toml`.
-4. **Publish.** The workflow creates a **draft** release with the downloads and changelog attached.
+2. **Write the notes.** What's new goes in [`CHANGELOG.md`](CHANGELOG.md) under *Unreleased*,
+   written for the people who use the app (add to it as you make changes). `mise run changelog`
+   shows what the release notes will say.
+3. **Tag.** Run `mise run version -- <new version>` (see [Version numbers](#version-numbers)): it
+   sets the version and turns *Unreleased* into that version's section. Commit, then
+   `git tag v<version>` and push the tag. The workflow refuses a tag that isn't a semver version,
+   doesn't match `Cargo.toml` or has no notes in `CHANGELOG.md`.
+4. **Publish.** The workflow creates a **draft** release with the downloads and the notes from
+   `CHANGELOG.md`.
    Open it on GitHub, read it over, and click *Publish release*.
 
 ### Version numbers

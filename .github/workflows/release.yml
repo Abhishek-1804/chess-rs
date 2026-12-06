@@ -2,8 +2,8 @@
 #
 # - Push a tag like v0.1.0 (it must match the version in Cargo.toml): builds every
 #   platform, then creates a DRAFT GitHub release with the downloads attached and the
-#   changelog (scripts/changelog.sh) as its notes. Nothing is public until you open
-#   the draft on GitHub and click "Publish release".
+#   version's section of CHANGELOG.md (scripts/changelog.sh) as its notes. Nothing is
+#   public until you open the draft on GitHub and click "Publish release".
 # - Run it by hand (Actions tab > Release > Run workflow): builds every platform and
 #   keeps the packages as workflow artifacts only, so you can try them before tagging.
 #   No release is created.
@@ -66,6 +66,10 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           if [ "${GITHUB_REF_NAME}" != "v$version" ]; then
             echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version (expected v$version)"
+            exit 1
+          fi
+          if ! scripts/changelog.sh "${GITHUB_REF_NAME}" > /dev/null; then
+            echo "::error::CHANGELOG.md needs a section for $version with what's new"
             exit 1
           fi
 
@@ -169,8 +173,9 @@ jobs:
               echo "| $s | [$n](https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/$n) |"
             done
             echo
-            echo "First launch: Windows and macOS warn about apps from unknown developers; see the"
-            echo "[README](https://github.com/${GITHUB_REPOSITORY}#download) for the one-time steps."
+            echo "First launch: Windows and macOS warn about apps from unknown developers; see the [README](https://github.com/${GITHUB_REPOSITORY}#download) for the one-time steps."
+            echo
+            echo "## What's new"
             echo
             scripts/changelog.sh "$tag"
           } > notes.md

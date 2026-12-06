@@ -5,7 +5,8 @@
 #   scripts/set-version.sh 0.2.0-rc.1   # a test version (becomes a GitHub pre-release)
 #
 # Versions follow Semantic Versioning (https://semver.org): MAJOR.MINOR.PATCH.
-# The new version must be higher than the current one.
+# The new version must be higher than the current one. The "Unreleased" section of
+# CHANGELOG.md becomes the new version's section (its release notes).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,7 +26,22 @@ if [ "$new" = "$old" ] || [ "$older" != "${old%%-*}" ] ||
   echo "error: $new is not higher than the current version $old" >&2
   exit 1
 fi
+if grep -qE "^## $new( |$)" CHANGELOG.md; then
+  echo "error: CHANGELOG.md already has a section for $new" >&2
+  exit 1
+fi
 sed -i.bak "0,/^version = \"$old\"/s//version = \"$new\"/" Cargo.toml && rm Cargo.toml.bak
 cargo update -q --workspace
+# What's under "## Unreleased" becomes the new version's notes; Unreleased starts empty.
+awk -v v="$new" -v d="$(date -u +%Y-%m-%d)" '
+  !done && /^## Unreleased[[:space:]]*$/ { print; print ""; print "## " v " - " d; done = 1; next }
+  { print }
+' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
 echo "Version: $old -> $new"
+if ! scripts/changelog.sh "v$new" > /dev/null 2>&1; then
+  echo "Now write what's new under \"## $new\" in CHANGELOG.md (the release needs it)."
+else
+  echo "Release notes (from CHANGELOG.md):"
+  scripts/changelog.sh "v$new" | sed 's/^/  /'
+fi
 echo "Next: commit, then tag and push:  git tag v$new && git push origin v$new"

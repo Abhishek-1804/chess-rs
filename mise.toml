@@ -131,5 +131,5 @@ description = "Set the project version (semver), e.g. `mise run version -- 0.2.0
 run = "scripts/set-version.sh"
 
 [tasks.changelog]
-description = "Preview the release notes: commits since the last version tag (or for a tag: `-- v0.1.0`)"
+description = "Preview the release notes from CHANGELOG.md: the Unreleased section (or a version: `-- v0.1.0`)"
 run = "scripts/changelog.sh"
