@@ -760,11 +760,11 @@ dependencies = [
 
 [[package]]
 name = "chess-engine"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "chess-rs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "chess-engine",

@@ -9,6 +9,8 @@ that section into the new version's.
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-06
+
 - **Clocks**: one click for Blitz (3 min, 3 | 2, 5 min, 5 | 3) or Rapid (10 min, 10 | 5,
   15 | 10, 30 min), or set your own. Run out of time and you lose (unless the other side can't
   checkmate). The bot plays to its clock too, and online games use the host's clock.
