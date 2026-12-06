@@ -7,6 +7,10 @@
 # - Run it by hand (Actions tab > Release > Run workflow): builds every platform and
 #   keeps the packages as workflow artifacts only, so you can try them before tagging.
 #   No release is created.
+#
+# Versions follow Semantic Versioning (https://semver.org): tags are vMAJOR.MINOR.PATCH,
+# optionally with a pre-release part (v0.2.0-rc.1). Pre-release tags become GitHub
+# pre-releases, which the app's update notice ignores.
 name: Release
 
 on:
@@ -50,10 +54,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check the tag matches the version
+      - name: Check the tag is a semver version matching Cargo.toml
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if ! [[ "${GITHUB_REF_NAME}" =~ $semver ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} is not a semver version like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           if [ "${GITHUB_REF_NAME}" != "v$version" ]; then
             echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version (expected v$version)"
@@ -171,5 +180,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* --draft --verify-tag \
+          pre=()
+          case "${GITHUB_REF_NAME}" in *-*) pre=(--prerelease) ;; esac
+          gh release create "${GITHUB_REF_NAME}" dist/* --draft --verify-tag "${pre[@]}" \
             --title "chess-rs ${GITHUB_REF_NAME#v}" --notes-file notes.md

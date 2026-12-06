@@ -393,6 +393,7 @@ On Intel/AMD, local builds are tuned for your own CPU (`target-cpu=native` in
 | `mise run test:online` | A full game between two players over the real internet (needs network access) |
 | `mise run ci` | Format check + clippy (warnings are errors) + tests |
 | `mise run dist` | Build the portable download for this computer into `dist/` |
+| `mise run version -- 0.2.0` | Set the project's version (semver) |
 | `mise run changelog` | Preview the release notes for the next release |
 | `mise run review -- game.pgn` | Review PGN games in the terminal |
 | `mise run cli -- help` | Any `chess-cli` command |
@@ -419,10 +420,36 @@ To ship a version:
    and keeps the packages as downloadable workflow artifacts, without creating a release.
 2. **Check the notes.** `mise run changelog` shows what the release notes will say. They are made from
    the commit messages since the previous tag (subject as heading, body as details).
-3. **Tag.** Set `version` in `Cargo.toml`, commit, then `git tag v<version>` and push the tag.
-   The workflow refuses a tag that doesn't match `Cargo.toml`.
+3. **Tag.** Run `mise run version -- <new version>` (see [Version numbers](#version-numbers)), commit,
+   then `git tag v<version>` and push the tag. The workflow refuses a tag that isn't a semver
+   version or doesn't match `Cargo.toml`.
 4. **Publish.** The workflow creates a **draft** release with the downloads and changelog attached.
    Open it on GitHub, read it over, and click *Publish release*.
+
+### Version numbers
+
+chess-rs follows [Semantic Versioning](https://semver.org): versions are `MAJOR.MINOR.PATCH`,
+and tags are the version with a `v` in front (`v0.1.0`).
+
+| Change | Bump | Example |
+|---|---|---|
+| Bug fixes only; nothing anyone relies on changes | PATCH | 0.1.0 → 0.1.1 |
+| New features; everything that worked still works the same way | MINOR | 0.1.1 → 0.2.0 |
+| Something people or scripts rely on changes or goes away | MAJOR | 0.2.0 → 1.0.0 |
+
+"Something people or scripts rely on" means: `chess-cli` commands, options and their JSON
+output, the saved-game files and folders, `chess-rs` start-up options, and the UCI protocol.
+Agents depend on `chess-cli`, so removing or renaming a JSON field is a MAJOR change; adding a
+field is MINOR.
+
+While the version starts with `0.`, the project is still settling: a change that breaks
+something bumps MINOR (0.1.0 → 0.2.0) rather than MAJOR, as semver allows. 1.0.0 marks the point
+where the rules above apply strictly.
+
+Test versions get a pre-release suffix: `0.2.0-rc.1`, `0.2.0-rc.2`, then `0.2.0`. Their tags
+(`v0.2.0-rc.1`) become GitHub *pre-releases*: available to download, but the app's update
+notice ignores them, so only people who go looking get them. `mise run version -- <version>`
+sets the version and refuses anything that isn't valid semver or isn't higher than the current one.
 
 ### How it works
 

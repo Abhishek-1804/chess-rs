@@ -126,6 +126,10 @@ RUSTFLAGS="$flags" cargo build --release --locked --target "$target" -p chess-rs
 scripts/package.sh "$target" "target/$target/release" dist
 '''
 
+[tasks.version]
+description = "Set the project version (semver), e.g. `mise run version -- 0.2.0`"
+run = "scripts/set-version.sh"
+
 [tasks.changelog]
 description = "Preview the release notes: commits since the last version tag (or for a tag: `-- v0.1.0`)"
 run = "scripts/changelog.sh"

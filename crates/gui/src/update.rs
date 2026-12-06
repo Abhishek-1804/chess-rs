@@ -35,19 +35,96 @@ pub fn disabled_by_env() -> bool {
     std::env::var_os(DISABLE_ENV).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-/// `"v1.2.3"` or `"1.2.3"` -> (1, 2, 3). Pre-release tags like "1.2.3-rc1" are
-/// not offered as updates, so they don't parse.
-pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
-    let s = s.trim().trim_start_matches(['v', 'V']);
-    let mut parts = s.split('.');
-    let v = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-    parts.next().is_none().then_some(v)
+/// A Semantic Versioning (semver.org) version: MAJOR.MINOR.PATCH with an
+/// optional pre-release part, e.g. `1.2.3` or `1.2.3-rc.1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    /// Dot-separated pre-release identifiers ("rc.1" -> ["rc", "1"]); empty for a release.
+    pub pre: Vec<String>,
 }
 
-/// Is `latest` a newer version than `current`?
+impl Version {
+    pub fn is_prerelease(&self) -> bool {
+        !self.pre.is_empty()
+    }
+}
+
+/// Parse `"v1.2.3"`, `"1.2.3"` or `"1.2.3-rc.1"`. Build metadata (`+...`) is ignored.
+pub fn parse_version(s: &str) -> Option<Version> {
+    let s = s.trim().trim_start_matches(['v', 'V']);
+    let s = s.split_once('+').map_or(s, |(v, _)| v);
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
+    let num = |p: &str| -> Option<u64> {
+        // No leading zeros, as semver requires.
+        if p.is_empty() || (p.len() > 1 && p.starts_with('0')) { None } else { p.parse().ok() }
+    };
+    let mut parts = core.split('.');
+    let (major, minor, patch) = (num(parts.next()?)?, num(parts.next()?)?, num(parts.next()?)?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre: Vec<String> = match pre {
+        Some(p) => {
+            let ids: Vec<String> = p.split('.').map(str::to_string).collect();
+            let valid = |id: &String| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if !ids.iter().all(valid) {
+                return None;
+            }
+            ids
+        }
+        None => Vec::new(),
+    };
+    Some(Version { major, minor, patch, pre })
+}
+
+impl Ord for Version {
+    /// Semver precedence: numbers first; a pre-release comes before its release;
+    /// pre-release identifiers compare numerically when numeric, else as text, and
+    /// numeric ones come first.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering::*;
+        let core = (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
+        if core != Equal {
+            return core;
+        }
+        match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => return Equal,
+            (true, false) => return Greater,
+            (false, true) => return Less,
+            _ => {}
+        }
+        for (a, b) in self.pre.iter().zip(&other.pre) {
+            let ord = match (a.parse::<u64>(), b.parse::<u64>()) {
+                (Ok(x), Ok(y)) => x.cmp(&y),
+                (Ok(_), Err(_)) => Less,
+                (Err(_), Ok(_)) => Greater,
+                _ => a.cmp(b),
+            };
+            if ord != Equal {
+                return ord;
+            }
+        }
+        self.pre.len().cmp(&other.pre.len())
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Should `latest` be offered to someone running `current`? Only a newer, final
+/// (not pre-release) version is.
 pub fn is_newer(latest: &str, current: &str) -> bool {
     match (parse_version(latest), parse_version(current)) {
-        (Some(l), Some(c)) => l > c,
+        (Some(l), Some(c)) => !l.is_prerelease() && l > c,
         _ => false,
     }
 }
@@ -65,7 +142,9 @@ pub fn parse_release(json: &str) -> Option<Release> {
         return None;
     }
     let tag = v["tag_name"].as_str()?;
-    parse_version(tag)?;
+    if parse_version(tag)?.is_prerelease() {
+        return None;
+    }
     Some(Release {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
         url: v["html_url"].as_str().map_or_else(|| format!("{REPOSITORY}/releases/latest"), str::to_string),
@@ -123,10 +202,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn versions_compare_by_number() {
-        assert_eq!(parse_version("v0.10.2"), Some((0, 10, 2)));
-        assert_eq!(parse_version("1.2"), None);
-        assert_eq!(parse_version("1.2.3-rc1"), None);
+    fn versions_follow_semver() {
+        let v = parse_version("v0.10.2").unwrap();
+        assert_eq!((v.major, v.minor, v.patch, v.is_prerelease()), (0, 10, 2, false));
+        assert_eq!(parse_version("1.2.3-rc.1").unwrap().pre, ["rc", "1"]);
+        assert_eq!(parse_version("1.2.3+build.5"), parse_version("1.2.3"));
+        for bad in ["1.2", "1.2.3.4", "01.2.3", "1.2.3-", "1.2.3-rc..1", "x.y.z", ""] {
+            assert_eq!(parse_version(bad), None, "{bad}");
+        }
+        // The precedence example from semver.org, in order.
+        let order = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ];
+        for w in order.windows(2) {
+            assert!(parse_version(w[0]) < parse_version(w[1]), "{} < {}", w[0], w[1]);
+        }
+        // Someone on a test version hears about the final release; test versions are never offered.
+        assert!(is_newer("0.2.0", "0.2.0-rc.1"));
+        assert!(!is_newer("0.3.0-rc.1", "0.2.0"));
         assert!(is_newer("v0.2.0", "0.1.0"));
         assert!(is_newer("0.10.0", "0.9.9"), "compared as numbers, not text");
         assert!(is_newer("1.0.0", "0.99.99"));
@@ -143,6 +243,7 @@ mod tests {
             Some(Release { version: "0.2.0".into(), url: "https://github.com/o/r/releases/tag/v0.2.0".into() })
         );
         assert_eq!(parse_release(r#"{"tag_name":"v0.3.0","prerelease":true}"#), None);
+        assert_eq!(parse_release(r#"{"tag_name":"v0.3.0-rc.1","prerelease":false}"#), None);
         assert_eq!(parse_release(r#"{"message":"Not Found"}"#), None);
         assert_eq!(parse_release("not json"), None);
         assert!(latest_release_api().starts_with("https://api.github.com/repos/"));

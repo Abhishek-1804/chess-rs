@@ -12,8 +12,13 @@ set -euo pipefail
 
 ref=${1:-HEAD}
 repo_url=https://github.com/Abhishek-1804/chess-rs
-# The newest v* tag strictly before $ref (none for the first release).
-prev=$(git describe --tags --abbrev=0 --match 'v*' "$ref^" 2>/dev/null || true)
+# The newest version tag strictly before $ref (none for the first release). A final
+# release (v1.2.0) lists everything since the previous final release, skipping
+# pre-releases (v1.2.0-rc.1); a pre-release lists what changed since any earlier tag.
+case "$ref" in
+  v*-*) prev=$(git describe --tags --abbrev=0 --match 'v*' "$ref^" 2>/dev/null || true) ;;
+  *) prev=$(git describe --tags --abbrev=0 --match 'v*' --exclude 'v*-*' "$ref^" 2>/dev/null || true) ;;
+esac
 range=${prev:+$prev..}$ref
 
 if [ -n "$prev" ]; then
