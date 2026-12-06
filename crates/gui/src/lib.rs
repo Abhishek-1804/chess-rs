@@ -8,24 +8,33 @@ pub mod online_cli;
 pub mod pieces;
 pub mod review_worker;
 pub mod selfplay;
+pub mod sound;
+pub mod theme;
+pub mod update;
 pub mod worker;
 
 pub use app::{AppConfig, ChessApp, Mode, SidePick, Tab};
 
-/// The project folder (two levels above this crate).
-fn project_root() -> std::path::PathBuf {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest.parent().and_then(|p| p.parent()).unwrap_or(manifest).to_path_buf()
-}
+use std::path::PathBuf;
 
-/// Default on-disk cache location: `<project>/cache/positions.bin`.
-pub fn default_cache_path() -> std::path::PathBuf {
-    project_root().join("cache").join("positions.bin")
-}
+/// Environment variable that puts the `games/` folder under a folder of your choice.
+/// The project's `mise.toml` sets it to the project folder, so development runs keep
+/// their games next to the code.
+pub const DATA_DIR_ENV: &str = "CHESS_RS_DATA_DIR";
 
-/// Default folder for saved games: `<project>/games`.
-pub fn default_games_dir() -> std::path::PathBuf {
-    project_root().join("games")
+/// Default folder for saved games: `$CHESS_RS_DATA_DIR/games` if set, otherwise the
+/// operating system's per-user data folder:
+/// Linux `~/.local/share/chess-rs/games`, macOS `~/Library/Application Support/chess-rs/games`,
+/// Windows `%APPDATA%\chess-rs\data\games`.
+pub fn default_games_dir() -> PathBuf {
+    if let Some(root) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
+        return PathBuf::from(root).join("games");
+    }
+    match directories::ProjectDirs::from("", "", "chess-rs") {
+        Some(d) => d.data_dir().join("games"),
+        // No home directory at all (rare: some sandboxes); use the working directory.
+        None => PathBuf::from("games"),
+    }
 }
 
 /// A small fast random number generator (splitmix64), for picking openings.

@@ -12,18 +12,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use chess_engine::cache::CacheStats;
 use chess_engine::notation::line_to_san;
 use chess_engine::pgn::{PgnGame, utc_now};
 use chess_engine::search::mate_in;
-use chess_engine::{Color, Game, Move, Piece, PieceType, SearchInfo, SearchResult, Square, default_threads};
-use egui::{Color32, Key, RichText, Ui, vec2};
+use chess_engine::{
+    Color, Game, GameResult, Move, Piece, PieceType, Position, SearchInfo, SearchResult, Square, default_threads,
+};
+use egui::{Align, Color32, Key, Layout, Margin, RichText, Sense, Ui, vec2};
 
 use crate::board::{self, BoardState, BoardView, PROMOTION_CHOICES};
 use crate::library::{GameLibrary, SavedGame};
 use crate::online::{Network, OnlineHandle};
 use crate::pieces::PieceImages;
 use crate::review_worker::ReviewHandle;
+use crate::sound::{Sound, SoundPlayer};
+use crate::theme::{self, ACCENT, ACCENT_DIM, INK, MUTED, RAISED};
+use crate::update::Release;
 use crate::worker::{EngineConfig, EngineHandle, Purpose, Request, Response, SearchJob};
 
 pub const MAX_DEPTH: u32 = 40;
@@ -112,7 +116,6 @@ pub struct AppConfig {
     pub depth: u32,
     pub threads: usize,
     pub hash_mb: usize,
-    pub cache_path: Option<PathBuf>,
     pub mode: Mode,
     pub side: SidePick,
     pub fen: Option<String>,
@@ -124,6 +127,10 @@ pub struct AppConfig {
     pub review_depth: u32,
     /// Network for online games (tests use a local one).
     pub network: Network,
+    /// Play move and game-end sounds.
+    pub sounds: bool,
+    /// Ask GitHub once, on start, whether a newer version is out.
+    pub check_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -132,7 +139,6 @@ impl Default for AppConfig {
             depth: 12,
             threads: default_threads(),
             hash_mb: 1024,
-            cache_path: None,
             mode: Mode::HumanVsBot,
             side: SidePick::White,
             fen: None,
@@ -140,6 +146,8 @@ impl Default for AppConfig {
             games_dir: None,
             review_depth: 14,
             network: Network::Public,
+            sounds: true,
+            check_updates: true,
         }
     }
 }
@@ -156,7 +164,6 @@ struct ActiveJob {
 #[derive(Clone, Debug)]
 pub struct LastSearch {
     pub result: SearchResult,
-    pub from_cache: bool,
     pub ply: usize,
     pub purpose: Purpose,
 }
@@ -189,10 +196,22 @@ pub struct ChessApp {
 
     fen_input: String,
     pub message: Option<String>,
-    pub cache_stats: CacheStats,
-    pub cache_ready: bool,
-    cache_path: Option<PathBuf>,
-    saved_this_game: bool,
+    /// The game-over card was closed to look at the final position.
+    result_dismissed: bool,
+    /// Play sounds for moves and the end of the game.
+    pub sounds: bool,
+    /// Started the first time a sound plays.
+    sound: Option<SoundPlayer>,
+    /// Answer of the background update check, until it arrives.
+    update_rx: Option<std::sync::mpsc::Receiver<Option<Release>>>,
+    /// A newer release than this one, if the check found one.
+    pub update: Option<Release>,
+    /// The user closed the update notice (for this session).
+    pub update_dismissed: bool,
+    /// The end-of-game sound has played for the current result.
+    end_sounded: bool,
+    /// The most recent sound asked for (recorded even when sounds are off; for tests).
+    pub last_sound: Option<Sound>,
     bot_moves: u64,
 
     pub tab: Tab,
@@ -266,24 +285,11 @@ fn format_count(n: u64) -> String {
 impl ChessApp {
     pub fn new(ctx: &egui::Context, cfg: AppConfig) -> Self {
         egui_extras::install_image_loaders(ctx);
-        ctx.all_styles_mut(|style| {
-            use egui::{FontFamily, FontId, TextStyle};
-            style.text_styles = [
-                (TextStyle::Heading, FontId::new(26.0, FontFamily::Proportional)),
-                (TextStyle::Body, FontId::new(16.0, FontFamily::Proportional)),
-                (TextStyle::Button, FontId::new(16.0, FontFamily::Proportional)),
-                (TextStyle::Monospace, FontId::new(15.0, FontFamily::Monospace)),
-                (TextStyle::Small, FontId::new(12.5, FontFamily::Proportional)),
-            ]
-            .into();
-            style.spacing.item_spacing = vec2(8.0, 7.0);
-            style.spacing.button_padding = vec2(10.0, 5.0);
-        });
+        theme::apply(ctx);
         let wake_ctx = ctx.clone();
-        let engine = EngineHandle::spawn(
-            EngineConfig { hash_mb: cfg.hash_mb, threads: cfg.threads, cache_path: cfg.cache_path.clone() },
-            move || wake_ctx.request_repaint(),
-        );
+        let engine = EngineHandle::spawn(EngineConfig { hash_mb: cfg.hash_mb, threads: cfg.threads }, move || {
+            wake_ctx.request_repaint()
+        });
         let wake_ctx = ctx.clone();
         let reviewer = ReviewHandle::spawn(256.min(cfg.hash_mb.max(16)), move || wake_ctx.request_repaint());
         let mut app = ChessApp {
@@ -310,10 +316,14 @@ impl ChessApp {
             images: PieceImages::new(),
             fen_input: String::new(),
             message: None,
-            cache_stats: CacheStats::default(),
-            cache_ready: false,
-            cache_path: cfg.cache_path,
-            saved_this_game: false,
+            result_dismissed: false,
+            sounds: cfg.sounds,
+            sound: None,
+            update_rx: cfg.check_updates.then(crate::update::check_in_background),
+            update: None,
+            update_dismissed: false,
+            end_sounded: false,
+            last_sound: None,
             bot_moves: 0,
             tab: Tab::Play,
             review: None,
@@ -363,6 +373,12 @@ impl ChessApp {
 
     pub fn is_thinking(&self) -> bool {
         self.job.as_ref().is_some_and(|j| j.purpose == Purpose::BotMove)
+    }
+
+    /// The opening of the game as shown on the board (follows the move list).
+    pub fn opening(&self) -> Option<chess_engine::openings::Opening> {
+        let n = self.game.ply_count();
+        chess_engine::openings::of_game_at(&self.game, self.view_ply.unwrap_or(n))
     }
 
     pub fn is_reviewing(&self) -> bool {
@@ -443,14 +459,6 @@ impl ChessApp {
         }
     }
 
-    pub fn save_cache(&mut self) {
-        self.engine.send(Request::SaveCache);
-    }
-
-    pub fn clear_cache(&mut self) {
-        self.engine.send(Request::ClearCache);
-    }
-
     /// Drain engine responses. Called every frame.
     pub fn poll_engine(&mut self) {
         while let Some(resp) = self.engine.try_recv() {
@@ -464,7 +472,7 @@ impl ChessApp {
                         self.thinking = Some(info);
                     }
                 }
-                Response::Done { id, purpose, result, from_cache } => {
+                Response::Done { id, purpose, result } => {
                     let Some(j) = self.job.take_if(|j| j.id == id) else { continue };
                     if j.ply != self.game.ply_count() {
                         continue; // position changed under us
@@ -473,7 +481,7 @@ impl ChessApp {
                     self.thinking = None;
                     self.last_from_book = false;
                     self.eval_white = Some(white_relative(result.score, side));
-                    self.last_search = Some(LastSearch { result: result.clone(), from_cache, ply: j.ply, purpose });
+                    self.last_search = Some(LastSearch { result: result.clone(), ply: j.ply, purpose });
                     match (purpose, result.best_move) {
                         (Purpose::BotMove, Some(m)) => {
                             let ready = j.started + self.bot_delay;
@@ -481,23 +489,6 @@ impl ChessApp {
                         }
                         (Purpose::Hint, Some(m)) => self.hint = Some(m),
                         _ => {}
-                    }
-                }
-                Response::CacheReady { stats, warm_ms } => {
-                    self.cache_stats = stats;
-                    self.cache_ready = true;
-                    if stats.root_entries + stats.tt_entries > 0 {
-                        self.message = Some(format!(
-                            "Loaded cache: {} positions, {} deep entries ({warm_ms} ms)",
-                            stats.root_entries, stats.tt_entries
-                        ));
-                    }
-                }
-                Response::CacheStats(stats) => self.cache_stats = stats,
-                Response::CacheSaved { stats, error } => {
-                    self.cache_stats = stats;
-                    if let Some(e) = error {
-                        self.message = Some(format!("Cache save failed: {e}"));
                     }
                 }
             }
@@ -509,6 +500,7 @@ impl ChessApp {
         self.poll_engine();
         self.poll_review();
         self.poll_online();
+        self.end_sound();
         if let Some((m, ready)) = self.pending_bot_move
             && Instant::now() >= ready
         {
@@ -532,10 +524,6 @@ impl ChessApp {
                 }
                 None => self.start_search(Purpose::BotMove),
             }
-        }
-        if self.game.result().is_some() && !self.saved_this_game {
-            self.saved_this_game = true;
-            self.save_cache();
         }
     }
 
@@ -562,11 +550,57 @@ impl ChessApp {
 
     /// Bookkeeping after any move lands on the board.
     fn after_move(&mut self) {
+        self.move_sound();
         self.hint = None;
         self.board.selected = None;
         self.view_ply = None;
         self.message = None;
         self.autosave();
+    }
+
+    fn play_sound(&mut self, s: Sound) {
+        self.last_sound = Some(s);
+        if self.sounds {
+            self.sound.get_or_insert_with(SoundPlayer::spawn).play(s);
+        }
+    }
+
+    /// The sound for the move just played. A move that ends the game is left to
+    /// the end-of-game sound.
+    fn move_sound(&mut self) {
+        let Some(&m) = self.game.moves().last() else { return };
+        if self.game.result().is_some() {
+            return;
+        }
+        let s = if self.game.position().in_check() {
+            Sound::Check
+        } else if m.is_capture() {
+            Sound::Capture
+        } else if m.is_castle() {
+            Sound::Castle
+        } else {
+            Sound::Move
+        };
+        self.play_sound(s);
+    }
+
+    /// Once per finished game: a chime, falling if you lost.
+    fn end_sound(&mut self) {
+        let Some(r) = self.game.result() else {
+            self.end_sounded = false; // e.g. undone
+            return;
+        };
+        if self.end_sounded {
+            return;
+        }
+        self.end_sounded = true;
+        let lost = match r {
+            GameResult::Checkmate { winner } | GameResult::Resignation { winner } => {
+                matches!(self.mode, Mode::HumanVsBot | Mode::Online) && winner != self.human
+            }
+            _ => false,
+        };
+        self.play_sound(Sound::GameEnd { lost });
     }
 
     /// The user dropped/clicked a piece from `from` to `to`.
@@ -617,7 +651,6 @@ impl ChessApp {
                 self.game.undo();
             }
         }
-        self.saved_this_game = false;
         self.autosave();
     }
 
@@ -654,9 +687,6 @@ impl ChessApp {
     /// Start `game` with the human playing `human`.
     fn begin_game(&mut self, game: Game, human: Color) {
         self.cancel_job();
-        if self.game.ply_count() > 0 && !self.saved_this_game {
-            self.save_cache();
-        }
         self.game = game;
         self.human = human;
         self.last_from_book = false;
@@ -668,7 +698,8 @@ impl ChessApp {
         self.eval_white = None;
         self.last_search = None;
         self.paused = false;
-        self.saved_this_game = false;
+        self.result_dismissed = false;
+        self.end_sounded = false;
         self.start_record();
     }
 
@@ -823,37 +854,49 @@ impl ChessApp {
         self.tick();
         self.handle_keys(ui);
 
-        egui::Panel::top("tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("chess-rs").size(20.0).strong());
-                ui.add_space(16.0);
-                let before = self.tab;
-                ui.selectable_value(&mut self.tab, Tab::Play, RichText::new("Play").size(17.0));
-                ui.selectable_value(&mut self.tab, Tab::Games, RichText::new("Games").size(17.0));
-                ui.selectable_value(&mut self.tab, Tab::Review, RichText::new("Game Review").size(17.0));
-                if self.tab != before && self.tab == Tab::Games {
-                    self.refresh_games();
-                }
-            });
-        });
+        egui::Panel::top("tabs")
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 0 }))
+            .show(ui, |ui| self.top_bar(ui));
         match self.tab {
             Tab::Play => {
-                egui::Panel::right("side_panel").resizable(false).exact_size(390.0).show(ui, |ui| {
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.side_panel(ui));
-                });
-                egui::CentralPanel::default().show(ui, |ui| self.board_area(ui));
+                egui::Panel::right("side_panel")
+                    .resizable(false)
+                    .exact_size(384.0)
+                    .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin {
+                        left: 4,
+                        right: 14,
+                        top: 12,
+                        bottom: 8,
+                    }))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.side_panel(ui));
+                    });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::same(12)))
+                    .show(ui, |ui| self.board_area(ui));
             }
             Tab::Games => {
                 egui::CentralPanel::default().show(ui, |ui| self.games_tab(ui));
             }
             Tab::Review => {
-                egui::Panel::right("review_panel").resizable(false).exact_size(390.0).show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("review_scroll")
-                        .auto_shrink(false)
-                        .show(ui, |ui| self.review_side_panel(ui));
-                });
-                egui::CentralPanel::default().show(ui, |ui| self.review_board_area(ui));
+                egui::Panel::right("review_panel")
+                    .resizable(false)
+                    .exact_size(384.0)
+                    .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin {
+                        left: 8,
+                        right: 14,
+                        top: 12,
+                        bottom: 8,
+                    }))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("review_scroll")
+                            .auto_shrink(false)
+                            .show(ui, |ui| self.review_side_panel(ui));
+                    });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::same(12)))
+                    .show(ui, |ui| self.review_board_area(ui));
             }
         }
         if self.review.as_ref().is_some_and(|r| r.is_running()) {
@@ -869,10 +912,181 @@ impl ChessApp {
         }
     }
 
+    fn top_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            let icon =
+                egui::Image::from_bytes("bytes://chess-rs/icon.svg", include_bytes!("../assets/icon.svg").as_slice())
+                    .fit_to_exact_size(vec2(26.0, 26.0));
+            ui.add(icon);
+            ui.add_space(-10.0);
+            ui.label(RichText::new("chess-rs").size(19.0).strong().color(INK));
+            ui.add_space(8.0);
+            let before = self.tab;
+            for (tab, name) in [(Tab::Play, "Play"), (Tab::Games, "Games"), (Tab::Review, "Game Review")] {
+                let on = self.tab == tab;
+                let text = RichText::new(name).size(16.0).color(if on { INK } else { MUTED });
+                let resp = ui.add(
+                    egui::Button::new(if on { text.strong() } else { text }).frame(false).min_size(vec2(0.0, 38.0)),
+                );
+                if on {
+                    let r = resp.rect;
+                    ui.painter().line_segment(
+                        [egui::pos2(r.min.x + 4.0, r.max.y - 1.0), egui::pos2(r.max.x - 4.0, r.max.y - 1.0)],
+                        egui::Stroke::new(3.0, ACCENT),
+                    );
+                }
+                if resp.clicked() {
+                    self.tab = tab;
+                }
+            }
+            if self.tab != before && self.tab == Tab::Games {
+                self.refresh_games();
+            }
+            self.update_notice(ui);
+        });
+        ui.add_space(2.0);
+    }
+
+    /// "chess-rs 0.2.0 is out · Download · ×", at the right of the top bar.
+    fn update_notice(&mut self, ui: &mut Ui) {
+        if let Some(rx) = &self.update_rx
+            && let Ok(answer) = rx.try_recv()
+        {
+            self.update = answer;
+            self.update_rx = None;
+        }
+        if self.update_rx.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+        let Some(rel) = self.update.clone().filter(|_| !self.update_dismissed) else { return };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if ui
+                .add(egui::Button::new(RichText::new("×").size(16.0).color(MUTED)).frame(false))
+                .on_hover_text("Hide until next time")
+                .clicked()
+            {
+                self.update_dismissed = true;
+            }
+            let download = egui::Button::new(RichText::new("Download").strong().color(theme::ON_ACCENT))
+                .fill(ACCENT)
+                .corner_radius(6.0);
+            if ui.add(download).on_hover_text(&rel.url).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&rel.url));
+            }
+            ui.label(
+                RichText::new(format!("chess-rs {} is out (you have {})", rel.version, crate::update::CURRENT))
+                    .color(INK),
+            );
+        });
+    }
+
+    /// Name and subtitle shown in a player's bar.
+    fn player_label(&self, c: Color) -> (String, String) {
+        let bot = || ("chess-rs bot".to_string(), format!("{} · {}", c.name(), strength_label(self.depth)));
+        match self.mode {
+            Mode::HumanVsBot if c == self.human => ("You".into(), c.name().into()),
+            Mode::HumanVsBot | Mode::BotVsBot => bot(),
+            Mode::HumanVsHuman => (format!("{} player", c.name()), "On this computer".into()),
+            Mode::Online if c == self.human => ("You".into(), c.name().into()),
+            Mode::Online => ("Opponent".into(), format!("{} · online", c.name())),
+        }
+    }
+
+    /// The bar above or below the board: who plays this colour, what they have
+    /// captured, their material lead, and whether it's their turn.
+    fn player_bar(&self, ui: &mut Ui, c: Color, pos: &Position, width: f32, live: bool) {
+        const KINDS: [PieceType; 5] =
+            [PieceType::Pawn, PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen];
+        const START: [u32; 5] = [8, 2, 2, 2, 1];
+        const VALUE: [i32; 5] = [1, 3, 3, 5, 9];
+        let count = |col: Color, i: usize| pos.pieces(col, KINDS[i]).count_ones();
+        let lead: i32 = (0..5).map(|i| VALUE[i] * (count(c, i) as i32 - count(c.flip(), i) as i32)).sum();
+        let (name, sub) = self.player_label(c);
+        let to_move = live && pos.side_to_move() == c && self.game.result().is_none();
+        ui.allocate_ui_with_layout(vec2(width, 46.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_width(width);
+            // Avatar: a tile in the player's colour with their king on it.
+            let (r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+            let tile = if c == Color::White {
+                egui::Color32::from_rgb(0xe9, 0xe2, 0xd6)
+            } else {
+                egui::Color32::from_rgb(0x3d, 0x3a, 0x35)
+            };
+            ui.painter().rect_filled(r, 8.0, tile);
+            if to_move {
+                ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
+            }
+            self.images.get(Piece::new(c, PieceType::King)).paint_at(ui, r.shrink(4.0));
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add_space(3.0);
+                ui.label(RichText::new(name).size(15.5).strong().color(INK));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new(sub).size(12.5).color(MUTED));
+                    // Captured enemy pieces, grouped by kind, slightly overlapping, on a pill
+                    // that contrasts with their colour.
+                    let groups: Vec<(usize, u32)> =
+                        (0..5).map(|i| (i, START[i].saturating_sub(count(c.flip(), i)))).filter(|g| g.1 > 0).collect();
+                    if !groups.is_empty() {
+                        const SZ: f32 = 19.0;
+                        const STEP: f32 = 8.0;
+                        let width: f32 = groups.iter().map(|g| SZ + STEP * (g.1 - 1) as f32).sum::<f32>()
+                            + 5.0 * (groups.len() - 1) as f32
+                            + 12.0;
+                        ui.add_space(10.0);
+                        let (pill, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+                        let bg = if c.flip() == Color::Black {
+                            Color32::from_rgb(0xd9, 0xd0, 0xc2)
+                        } else {
+                            Color32::from_rgb(0x45, 0x41, 0x3b)
+                        };
+                        ui.painter().rect_filled(pill, 11.0, bg);
+                        let mut x = pill.min.x + 6.0;
+                        for &(i, n) in &groups {
+                            for k in 0..n {
+                                let at = egui::Rect::from_min_size(
+                                    egui::pos2(x + STEP * k as f32, pill.center().y - SZ / 2.0),
+                                    vec2(SZ, SZ),
+                                );
+                                self.images.get(Piece::new(c.flip(), KINDS[i])).paint_at(ui, at);
+                            }
+                            x += SZ + STEP * (n - 1) as f32 + 5.0;
+                        }
+                    }
+                    if lead > 0 {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("+{lead}")).size(12.5).strong().color(MUTED));
+                    }
+                });
+            });
+            if to_move {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let text = if self.is_thinking() {
+                        "Thinking…"
+                    } else if self.is_bot(c) {
+                        "Moving"
+                    } else {
+                        "To move"
+                    };
+                    let galley = ui.painter().layout_no_wrap(text.into(), egui::FontId::proportional(12.5), INK);
+                    let (r, _) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, 24.0), Sense::hover());
+                    ui.painter().rect_filled(r, 12.0, ACCENT_DIM);
+                    ui.painter().galley(r.center() - galley.size() / 2.0, galley, INK);
+                });
+            }
+        });
+    }
+
     fn board_area(&mut self, ui: &mut Ui) {
         let avail = ui.available_size();
-        let nav_h = 34.0;
-        let size = (avail.x - 52.0).min(avail.y - nav_h - 8.0).max(160.0);
+        let bar_h = 46.0 + 6.0;
+        let eval_w = board::EVAL_BAR_WIDTH + 10.0;
+        let size = (avail.x - eval_w - 16.0).min(avail.y - 2.0 * bar_h - 8.0).max(160.0);
+        let left = ((avail.x - size - eval_w) / 2.0).max(0.0);
 
         let n = self.game.ply_count();
         let shown_ply = self.view_ply.unwrap_or(n).min(n);
@@ -880,62 +1094,73 @@ impl ChessApp {
         let last_move = shown_ply.checked_sub(1).map(|i| self.game.moves()[i]);
         let interactive = shown_ply == n && self.human_to_move() && self.promotion.is_none();
         let legal = if interactive { self.game.legal_moves().to_vec() } else { Vec::new() };
-        ui.vertical_centered(|ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(((avail.x - size - 44.0) / 2.0).max(0.0));
-                let (frac, label) = match self.eval_white {
-                    Some(s) => (
-                        match mate_in(s) {
-                            Some(m) => {
-                                if m > 0 {
-                                    1.0
-                                } else {
-                                    0.0
-                                }
-                            }
-                            None => 1.0 / (1.0 + (-(s as f32) / 400.0).exp()),
-                        },
-                        format_score(s),
-                    ),
-                    None => (0.5, String::new()),
-                };
-                board::eval_bar(ui, size, frac, &label, self.board.flipped);
-                ui.add_space(6.0);
-                let view = BoardView {
-                    pos: &pos,
-                    last_move,
-                    legal: &legal,
-                    hint: if shown_ply == n { self.hint } else { None },
-                    show_legal: self.show_legal,
-                    images: &self.images,
-                    arrows: &[],
-                    badge: None,
-                };
-                if let Some((from, to)) = board::board_ui(ui, &mut self.board, &view, size) {
-                    self.user_move(from, to);
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(((avail.x - 260.0) / 2.0).max(0.0));
-                if ui.button("«").on_hover_text("First position (Home)").clicked() {
-                    self.view_ply = Some(0);
-                }
-                if ui.button("‹").on_hover_text("Previous move (Left arrow)").clicked() {
-                    self.view_ply = Some(shown_ply.saturating_sub(1));
-                }
-                let label = if shown_ply == n { format!("ply {n}") } else { format!("ply {shown_ply}/{n}") };
-                ui.label(RichText::new(label).monospace());
-                if ui.button("›").on_hover_text("Next move (Right arrow)").clicked() {
-                    self.view_ply = if shown_ply + 1 >= n { None } else { Some(shown_ply + 1) };
-                }
-                if ui.button("»").on_hover_text("Current position (End)").clicked() {
-                    self.view_ply = None;
-                }
-            });
+        let bottom = if self.board.flipped { Color::Black } else { Color::White };
+        let live = shown_ply == n;
+
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            ui.add_space(left + eval_w);
+            self.player_bar(ui, bottom.flip(), &pos, size, live);
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(left);
+            let (frac, label) = match self.eval_white {
+                Some(s) => (
+                    match mate_in(s) {
+                        Some(m) if m > 0 => 1.0,
+                        Some(_) => 0.0,
+                        None => 1.0 / (1.0 + (-(s as f32) / 400.0).exp()),
+                    },
+                    format_score(s),
+                ),
+                None => (0.5, String::new()),
+            };
+            board::eval_bar(ui, size, frac, &label, self.board.flipped);
+            ui.add_space(10.0);
+            let view = BoardView {
+                pos: &pos,
+                last_move,
+                legal: &legal,
+                hint: if shown_ply == n { self.hint } else { None },
+                show_legal: self.show_legal,
+                images: &self.images,
+                arrows: &[],
+                badge: None,
+            };
+            if let Some((from, to)) = board::board_ui(ui, &mut self.board, &view, size) {
+                self.user_move(from, to);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(left + eval_w);
+            self.player_bar(ui, bottom, &pos, size, live);
         });
 
         self.overlays(ui);
+    }
+
+    /// Headline and detail for the game-over card, from the player's point of view.
+    fn result_text(&self, r: GameResult) -> (String, &'static str, Color32) {
+        let how = match r {
+            GameResult::Checkmate { .. } => "by checkmate",
+            GameResult::Resignation { .. } => "by resignation",
+            GameResult::Stalemate => "by stalemate",
+            GameResult::FiftyMoveRule => "by the fifty-move rule",
+            GameResult::ThreefoldRepetition => "by threefold repetition",
+            GameResult::InsufficientMaterial => "by insufficient material",
+            GameResult::Agreement => "by agreement",
+        };
+        let winner = match r {
+            GameResult::Checkmate { winner } | GameResult::Resignation { winner } => Some(winner),
+            _ => None,
+        };
+        let personal = matches!(self.mode, Mode::HumanVsBot | Mode::Online);
+        match winner {
+            Some(w) if personal && w == self.human => ("You won".into(), how, theme::WIN),
+            Some(_) if personal => ("You lost".into(), how, theme::LOSS),
+            Some(w) => (format!("{} wins", w.name()), how, INK),
+            None => ("Draw".into(), how, INK),
+        }
     }
 
     fn overlays(&mut self, ui: &mut Ui) {
@@ -951,8 +1176,8 @@ impl ChessApp {
                     rect.center().y - size * 2.2,
                 ))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.label(RichText::new("Promote to").strong());
+                    egui::Frame::popup(ui.style()).inner_margin(Margin::same(10)).show(ui, |ui| {
+                        theme::title(ui, "Promote to");
                         for pt in PROMOTION_CHOICES {
                             let img = self
                                 .images
@@ -965,7 +1190,8 @@ impl ChessApp {
                                 PieceType::Bishop => "Bishop",
                                 _ => "Knight",
                             };
-                            if ui.add(egui::Button::image_and_text(img, name)).clicked() {
+                            if ui.add(egui::Button::image_and_text(img, name).min_size(vec2(size * 2.2, 0.0))).clicked()
+                            {
                                 self.choose_promotion(pt);
                             }
                         }
@@ -977,32 +1203,140 @@ impl ChessApp {
         }
         if let Some(r) = self.game.result()
             && !self.is_reviewing()
+            && !self.result_dismissed
         {
-            let painter = ui
-                .ctx()
-                .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("chess-rs-result")));
-            let banner = egui::Rect::from_center_size(rect.center(), vec2(rect.width() * 0.8, 64.0));
-            painter.rect_filled(banner, 10.0, Color32::from_black_alpha(200));
-            painter.text(
-                banner.center(),
-                egui::Align2::CENTER_CENTER,
-                r.describe(),
-                egui::FontId::proportional(24.0),
-                Color32::WHITE,
-            );
+            let (headline, how, color) = self.result_text(r);
+            let online = self.mode == Mode::Online;
+            egui::Area::new(egui::Id::unique("chess-rs-result"))
+                .order(egui::Order::Foreground)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(rect.center())
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::window(ui.style()).inner_margin(Margin::same(20)).show(ui, |ui| {
+                        ui.set_width(260.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(headline).size(28.0).strong().color(color));
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                if ui
+                                    .add(egui::Button::new(RichText::new("×").size(20.0).color(MUTED)).frame(false))
+                                    .on_hover_text("Close, to look at the final position")
+                                    .clicked()
+                                {
+                                    self.result_dismissed = true;
+                                }
+                            });
+                        });
+                        ui.label(RichText::new(how).size(15.0).color(MUTED));
+                        ui.add_space(10.0);
+                        if !online && theme::primary_button(ui, "Play again").clicked() {
+                            self.new_game();
+                        }
+                        let review = egui::Button::new("Review game").min_size(vec2(ui.available_width(), 36.0));
+                        if ui.add(review).on_hover_text("Accuracy, mistakes and better moves").clicked() {
+                            self.review_current_game();
+                        }
+                    });
+                });
         }
     }
 
     fn side_panel(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        let status_color = if self.game.result().is_some() {
-            Color32::from_rgb(230, 170, 60)
+        let mut mode = self.mode;
+        let modes: Vec<(Mode, &str)> = Mode::ALL.iter().map(|&m| (m, m.label())).collect();
+        if theme::segmented(ui, &mut mode, &modes, 2) {
+            self.set_mode(mode);
+        }
+        ui.add_space(4.0);
+
+        if self.mode == Mode::Online {
+            theme::card(ui, |ui| self.online_panel(ui));
+            theme::card(ui, |ui| {
+                self.status_lines(ui);
+                self.move_list(ui);
+                self.move_nav(ui);
+            });
+            self.position_section(ui);
+            return;
+        }
+
+        theme::card(ui, |ui| {
+            self.status_lines(ui);
+            self.move_list(ui);
+            self.move_nav(ui);
+            ui.add_space(2.0);
+            self.actions(ui);
+        });
+
+        theme::card(ui, |ui| {
+            theme::title(ui, "Set up a game");
+            if self.mode == Mode::HumanVsBot {
+                let mut side = self.side_pick;
+                let options = [(SidePick::White, "White"), (SidePick::Black, "Black"), (SidePick::Random, "Random")];
+                if theme::segmented(ui, &mut side, &options, 3) {
+                    self.side_pick = side;
+                }
+            }
+            if matches!(self.mode, Mode::HumanVsBot | Mode::BotVsBot) {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Bot strength").color(MUTED));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(strength_label(self.depth)).size(17.0).strong().color(INK))
+                            .on_hover_text(
+                                "Estimated rating at this depth, from games against Stockfish at calibrated strengths \
+                             (CCRL scale; a rough guide to human ratings). Deeper depths are extrapolated.",
+                            );
+                    });
+                });
+                ui.add(egui::Slider::new(&mut self.depth, 1..=MAX_DEPTH).text("depth"))
+                    .on_hover_text("How many moves ahead the bot looks (plies)");
+                if self.depth >= 22 {
+                    ui.label(
+                        RichText::new("Deep search: moves may take a long time. Use Move now to cut it short.")
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                ui.add_space(4.0);
+            }
+            if theme::primary_button(ui, "New game").on_hover_text("Ctrl+N").clicked() {
+                self.new_game();
+            }
+        });
+
+        egui::CollapsingHeader::new(RichText::new("Engine details").color(MUTED)).default_open(false).show(ui, |ui| {
+            let max_threads = default_threads().max(self.threads);
+            ui.add(egui::Slider::new(&mut self.threads, 1..=max_threads).text("threads"))
+                .on_hover_text("CPU cores the bot uses");
+            self.engine_info(ui);
+        });
+        egui::CollapsingHeader::new(RichText::new("Board options").color(MUTED)).default_open(false).show(ui, |ui| {
+            ui.checkbox(&mut self.show_legal, "Show legal moves");
+            ui.checkbox(&mut self.board.animate, "Animate moves");
+            ui.checkbox(&mut self.sounds, "Move sounds");
+        });
+        self.position_section(ui);
+    }
+
+    /// Status line plus the search counter. Always the same height, so the
+    /// panel doesn't jump as searches start and stop.
+    fn status_lines(&self, ui: &mut Ui) {
+        let (status_color, dot) = if self.game.result().is_some() {
+            (Color32::from_rgb(0xe6, 0xb0, 0x4a), Color32::from_rgb(0xe6, 0xb0, 0x4a))
+        } else if self.is_thinking() {
+            (INK, ACCENT)
         } else {
-            ui.visuals().strong_text_color()
+            (INK, theme::WIN)
         };
-        ui.label(RichText::new(self.status_text()).size(16.0).color(status_color));
-        // Always two lines (live while searching, else the last search), so the
-        // panel doesn't jump as searches start and stop.
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 4.5, dot);
+            ui.label(RichText::new(self.status_text()).size(16.0).strong().color(status_color));
+        });
+        if let Some(o) = self.opening() {
+            ui.label(RichText::new(format!("{} · {}", o.eco, o.name)).size(13.0).color(INK))
+                .on_hover_text("The opening, named from the position on the board");
+        }
         if self.mode != Mode::Online {
             let (what, n, secs) = match (self.live_positions(), &self.job, &self.last_search) {
                 (Some(n), Some(job), _) => {
@@ -1013,180 +1347,122 @@ impl ChessApp {
                 (_, _, Some(l)) => ("Last search", l.result.nodes, l.result.time.as_secs_f64()),
                 _ => ("Positions searched", 0, 0.0),
             };
-            ui.label(RichText::new(format!("{what}: {}", with_commas(n))).size(18.0).strong().monospace());
-            ui.label(
-                RichText::new(format!("{}/s · {:.1}s", with_commas((n as f64 / secs.max(1e-3)) as u64), secs))
-                    .monospace()
-                    .weak(),
-            );
-        }
-        if let Some(m) = &self.message {
-            ui.label(RichText::new(m).small().weak());
-        }
-        ui.separator();
-
-        // ---- new game ----
-        ui.label(RichText::new("Game setup").strong());
-        let mut mode = self.mode;
-        ui.horizontal_wrapped(|ui| {
-            for m in Mode::ALL {
-                ui.selectable_value(&mut mode, m, m.label()).on_hover_text(m.description());
-            }
-        });
-        if mode != self.mode {
-            self.set_mode(mode);
-        }
-        if self.mode == Mode::Online {
-            self.online_panel(ui);
-            ui.separator();
-            ui.label(RichText::new("Moves").strong());
-            self.move_list(ui);
-            ui.separator();
-            self.position_section(ui);
-            return;
-        }
-        if self.mode == Mode::HumanVsBot {
             ui.horizontal(|ui| {
-                ui.label("Play as");
-                ui.radio_value(&mut self.side_pick, SidePick::White, "White");
-                ui.radio_value(&mut self.side_pick, SidePick::Black, "Black");
-                ui.radio_value(&mut self.side_pick, SidePick::Random, "Random");
+                ui.label(RichText::new(format!("{what}: {}", with_commas(n))).size(13.0).color(MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{}/s · {:.1}s", format_count((n as f64 / secs.max(1e-3)) as u64), secs))
+                            .size(13.0)
+                            .color(MUTED),
+                    );
+                });
             });
         }
+        if let Some(m) = &self.message {
+            ui.label(RichText::new(m).size(13.0).color(MUTED));
+        }
+        ui.add_space(2.0);
+    }
+
+    /// First / previous / next / last buttons for stepping through the game.
+    fn move_nav(&mut self, ui: &mut Ui) {
+        let n = self.game.ply_count();
+        let shown = self.view_ply.unwrap_or(n).min(n);
         ui.horizontal(|ui| {
-            if ui.button("New game").on_hover_text("Ctrl+N").clicked() {
-                self.new_game();
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let w = (ui.available_width() - 18.0) / 4.0;
+            let nav = |ui: &mut Ui, text: &str, tip: &str| {
+                ui.add(egui::Button::new(RichText::new(text).size(17.0)).min_size(vec2(w, 32.0)))
+                    .on_hover_text(tip)
+                    .clicked()
+            };
+            if nav(ui, "«", "First position (Home)") {
+                self.view_ply = Some(0);
+            }
+            if nav(ui, "‹", "Previous move (Left arrow)") {
+                self.view_ply = Some(shown.saturating_sub(1));
+            }
+            if nav(ui, "›", "Next move (Right arrow)") {
+                self.view_ply = if shown + 1 >= n { None } else { Some(shown + 1) };
+            }
+            if nav(ui, "»", "Current position (End)") {
+                self.view_ply = None;
+            }
+        });
+    }
+
+    /// Game actions for the current mode.
+    fn actions(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let b = |text: &str| egui::Button::new(text).min_size(vec2(0.0, 32.0));
+            if matches!(self.mode, Mode::HumanVsBot | Mode::BotVsBot)
+                && ui
+                    .add_enabled(self.is_thinking(), b("Move now"))
+                    .on_hover_text("Play the best move found so far (Space)")
+                    .clicked()
+            {
+                self.move_now();
+            }
+            if self.mode == Mode::BotVsBot {
+                let label = if self.paused { "Resume" } else { "Pause" };
+                if ui.add(b(label)).clicked() {
+                    self.paused = !self.paused;
+                }
+            }
+            if ui.add_enabled(self.game.ply_count() > 0, b("Undo")).on_hover_text("Ctrl+Z").clicked() {
+                self.undo();
+            }
+            if self.mode != Mode::BotVsBot
+                && ui.add_enabled(self.human_to_move(), b("Hint")).on_hover_text("H").clicked()
+            {
+                self.request_hint();
+            }
+            if ui.add(b("Flip")).on_hover_text("F").clicked() {
+                self.board.flipped = !self.board.flipped;
+            }
+            if self.mode != Mode::BotVsBot && ui.add_enabled(self.game.result().is_none(), b("Resign")).clicked() {
+                self.resign();
             }
             if ui
-                .add_enabled(self.game.ply_count() > 0, egui::Button::new("Game review"))
+                .add_enabled(self.game.ply_count() > 0, b("Game review"))
                 .on_hover_text("Analyse this game: accuracy, mistakes, best moves")
                 .clicked()
             {
                 self.review_current_game();
             }
         });
-        ui.separator();
-
-        // ---- strength ----
-        ui.label(RichText::new("Bot").strong());
-        ui.add(egui::Slider::new(&mut self.depth, 1..=MAX_DEPTH).text("depth (plies)"));
-        ui.label(RichText::new(strength_label(self.depth)).strong()).on_hover_text(
-            "Estimated rating at this depth, from games against Stockfish at calibrated strengths \
-             (CCRL scale; a rough guide to human ratings). Deeper depths are extrapolated.",
-        );
-        let max_threads = default_threads().max(self.threads);
-        ui.add(egui::Slider::new(&mut self.threads, 1..=max_threads).text("threads"));
-        if self.depth >= 22 {
-            ui.label(
-                RichText::new("Deep search: moves may take a long time. Use Move now to cut it short.").small().weak(),
-            );
-        }
-        ui.horizontal_wrapped(|ui| {
-            let thinking = self.is_thinking();
-            if ui
-                .add_enabled(thinking, egui::Button::new("Move now"))
-                .on_hover_text("Play the best move found so far (Space)")
-                .clicked()
-            {
-                self.move_now();
-            }
-            if ui.add_enabled(self.game.ply_count() > 0, egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
-                self.undo();
-            }
-            if ui.add_enabled(self.human_to_move(), egui::Button::new("Hint")).on_hover_text("H").clicked() {
-                self.request_hint();
-            }
-            if ui.button("Flip").on_hover_text("F").clicked() {
-                self.board.flipped = !self.board.flipped;
-            }
-            if ui
-                .add_enabled(self.game.result().is_none() && self.mode != Mode::BotVsBot, egui::Button::new("Resign"))
-                .clicked()
-            {
-                self.resign();
-            }
-            if self.mode == Mode::BotVsBot {
-                let label = if self.paused { "Resume" } else { "Pause" };
-                if ui.button(label).clicked() {
-                    self.paused = !self.paused;
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.show_legal, "Show legal moves");
-            ui.checkbox(&mut self.board.animate, "Animate moves");
-        });
-        ui.separator();
-
-        // ---- engine info ----
-        ui.label(RichText::new("Engine").strong());
-        self.engine_info(ui);
-        ui.separator();
-
-        // ---- moves ----
-        ui.label(RichText::new("Moves").strong());
-        self.move_list(ui);
-        ui.separator();
-
-        self.position_section(ui);
-
-        egui::CollapsingHeader::new("Position cache").default_open(true).show(ui, |ui| {
-            let s = self.cache_stats;
-            if !self.cache_ready {
-                ui.label("Loading cache…");
-            }
-            egui::Grid::new("cache_grid").num_columns(2).show(ui, |ui| {
-                ui.label("Searched positions");
-                ui.monospace(s.root_entries.to_string());
-                ui.end_row();
-                ui.label("Deep TT entries");
-                ui.monospace(s.tt_entries.to_string());
-                ui.end_row();
-                ui.label("Instant replies");
-                ui.monospace(s.hits.to_string());
-                ui.end_row();
-            });
-            match &self.cache_path {
-                Some(p) => ui.label(RichText::new(p.display().to_string()).small().weak()),
-                None => ui.label(RichText::new("in-memory only (--no-cache)").small().weak()),
-            };
-            ui.horizontal(|ui| {
-                if ui.button("Save now").clicked() {
-                    self.save_cache();
-                    self.message = Some("Cache saved".into());
-                }
-                if ui.button("Clear cache").clicked() {
-                    self.clear_cache();
-                    self.message = Some("Cache cleared".into());
-                }
-            });
-        });
     }
 
     fn position_section(&mut self, ui: &mut Ui) {
-        egui::CollapsingHeader::new("Position (FEN / PGN)").default_open(false).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Copy FEN").clicked() {
-                    ui.ctx().copy_text(self.game.position().to_fen());
-                    self.message = Some("FEN copied to clipboard".into());
+        egui::CollapsingHeader::new(RichText::new("Position (FEN / PGN)").color(MUTED)).default_open(false).show(
+            ui,
+            |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Copy FEN").clicked() {
+                        ui.ctx().copy_text(self.game.position().to_fen());
+                        self.message = Some("FEN copied to clipboard".into());
+                    }
+                    if ui.button("Copy PGN").clicked() {
+                        ui.ctx().copy_text(self.current_pgn().to_pgn());
+                        self.message = Some("PGN copied to clipboard".into());
+                    }
+                });
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.fen_input)
+                        .hint_text("Paste a FEN…")
+                        .desired_width(f32::INFINITY),
+                );
+                // An online game's position is fixed once hosted or joined.
+                if ui.add_enabled(!self.online_active(), egui::Button::new("Load FEN")).clicked() {
+                    let fen = self.fen_input.clone();
+                    match self.load_fen(&fen) {
+                        Ok(()) => self.message = Some("Position loaded".into()),
+                        Err(e) => self.message = Some(format!("Invalid FEN: {e}")),
+                    }
                 }
-                if ui.button("Copy PGN").clicked() {
-                    ui.ctx().copy_text(self.current_pgn().to_pgn());
-                    self.message = Some("PGN copied to clipboard".into());
-                }
-            });
-            ui.add(
-                egui::TextEdit::singleline(&mut self.fen_input).hint_text("Paste a FEN…").desired_width(f32::INFINITY),
-            );
-            // An online game's position is fixed once hosted or joined.
-            if ui.add_enabled(!self.online_active(), egui::Button::new("Load FEN")).clicked() {
-                let fen = self.fen_input.clone();
-                match self.load_fen(&fen) {
-                    Ok(()) => self.message = Some("Position loaded".into()),
-                    Err(e) => self.message = Some(format!("Invalid FEN: {e}")),
-                }
-            }
-        });
+            },
+        );
     }
 
     fn engine_info(&self, ui: &mut Ui) {
@@ -1202,8 +1478,7 @@ impl ChessApp {
             (i.depth, i.seldepth, i.score, i.nodes, i.nps(), i.time, i.pv.clone(), label, Some(i.hashfull))
         } else if let Some(l) = &self.last_search {
             let r = &l.result;
-            let src = if l.from_cache { "position cache (instant)" } else { "search" };
-            (r.depth, r.seldepth, r.score, r.nodes, r.nps(), r.time, r.pv.clone(), src, None)
+            (r.depth, r.seldepth, r.score, r.nodes, r.nps(), r.time, r.pv.clone(), "search", None)
         } else {
             ui.label(RichText::new("No search yet").weak());
             return;
@@ -1254,47 +1529,73 @@ impl ChessApp {
         let start = *self.game.start_position();
         let sans = self.game.san_moves().to_vec();
         let shown = self.view_ply.unwrap_or(sans.len());
-        egui::ScrollArea::vertical()
-            .id_salt("moves")
-            .max_height(220.0)
-            .stick_to_bottom(true)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                egui::Grid::new("moves_grid").num_columns(3).striped(true).min_col_width(60.0).show(ui, |ui| {
-                    let mut number = start.fullmove_number();
-                    let mut i = 0;
-                    if start.side_to_move() == Color::Black && !sans.is_empty() {
-                        ui.monospace(format!("{number}."));
-                        ui.monospace("…");
-                        if ui.selectable_label(shown == 1, &sans[0]).clicked() {
-                            self.view_ply = Some(1);
-                        }
-                        ui.end_row();
-                        number += 1;
-                        i = 1;
+        // Rows of (move number, White's ply index, Black's ply index); plies count from 1.
+        let mut rows: Vec<(u16, Option<usize>, Option<usize>)> = Vec::new();
+        let mut number = start.fullmove_number();
+        let mut i = 0;
+        if start.side_to_move() == Color::Black && !sans.is_empty() {
+            rows.push((number, None, Some(1)));
+            number += 1;
+            i = 1;
+        }
+        while i < sans.len() {
+            rows.push((number, Some(i + 1), (i + 1 < sans.len()).then_some(i + 2)));
+            number += 1;
+            i += 2;
+        }
+        egui::Frame::new().fill(theme::WELL).corner_radius(10).inner_margin(Margin::same(4)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::vertical()
+                .id_salt("moves")
+                .min_scrolled_height(168.0)
+                .max_height(168.0)
+                .stick_to_bottom(true)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if rows.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("  No moves yet").color(MUTED));
+                        return;
                     }
-                    while i < sans.len() {
-                        ui.monospace(format!("{number}."));
-                        for k in 0..2 {
-                            if let Some(s) = sans.get(i + k) {
-                                let ply = i + k + 1;
-                                if ui.selectable_label(shown == ply, s).clicked() {
-                                    self.view_ply = if ply == sans.len() { None } else { Some(ply) };
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    let col = ((ui.available_width() - 44.0) / 2.0).max(40.0);
+                    for (k, &(num, w, b)) in rows.iter().enumerate() {
+                        let fill = if k % 2 == 1 { RAISED.gamma_multiply(0.55) } else { Color32::TRANSPARENT };
+                        egui::Frame::new().fill(fill).corner_radius(6).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [40.0, 28.0],
+                                    egui::Label::new(RichText::new(format!("{num}.")).color(MUTED)),
+                                );
+                                for ply in [w, b] {
+                                    let Some(ply) = ply else {
+                                        ui.add_sized([col, 28.0], egui::Label::new(RichText::new("…").color(MUTED)));
+                                        continue;
+                                    };
+                                    let on = shown == ply;
+                                    let text = RichText::new(&sans[ply - 1]).size(15.5).color(INK);
+                                    let cell = egui::Button::new(if on { text.strong() } else { text })
+                                        .fill(if on { ACCENT_DIM } else { Color32::TRANSPARENT })
+                                        .corner_radius(6)
+                                        .min_size(vec2(col, 28.0));
+                                    if ui.add(cell).clicked() {
+                                        self.view_ply = if ply == sans.len() { None } else { Some(ply) };
+                                    }
                                 }
-                            }
-                        }
-                        ui.end_row();
-                        number += 1;
-                        i += 2;
+                            });
+                        });
                     }
                 });
-            });
+        });
         if let Some(r) = self.game.result() {
-            ui.label(RichText::new(r.pgn()).monospace().strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(r.pgn()).strong().color(INK));
+                ui.label(RichText::new(r.describe()).color(MUTED));
+            });
         }
     }
 
-    /// Stop the engine thread, persisting the cache.
+    /// Stop the engine and network threads.
     pub fn shutdown(&mut self) {
         if let Some(mut net) = self.online.take() {
             net.shutdown();

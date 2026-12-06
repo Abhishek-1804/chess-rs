@@ -1,18 +1,24 @@
-//! The chess board widget: painting, click-to-move and drag-and-drop.
+//! The chess board widget: painting, click-to-move, drag-and-drop, and
+//! right-click arrows and circles for marking up the board.
 
 use chess_engine::types::{file_of, make_sq, rank_of};
 use chess_engine::{Move, Piece, PieceType, Position, Square};
-use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2,
+    pos2, vec2,
+};
 
 use crate::pieces::PieceImages;
 
 pub const LIGHT: Color32 = Color32::from_rgb(238, 216, 182);
 pub const DARK: Color32 = Color32::from_rgb(178, 132, 98);
-const LAST_MOVE: Color32 = Color32::from_rgba_unmultiplied_const(205, 210, 60, 115);
-const SELECTED: Color32 = Color32::from_rgba_unmultiplied_const(20, 90, 40, 120);
+const LAST_MOVE: Color32 = Color32::from_rgba_unmultiplied_const(255, 204, 64, 100);
+const SELECTED: Color32 = Color32::from_rgba_unmultiplied_const(255, 170, 40, 150);
 const HOVER: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 50);
 const MARKER: Color32 = Color32::from_rgba_unmultiplied_const(15, 35, 15, 70);
 const HINT: Color32 = Color32::from_rgba_unmultiplied_const(30, 110, 200, 200);
+/// Rounding of the board's outer corners.
+const BOARD_RADIUS: u8 = 7;
 /// How long a piece takes to slide to its new square.
 pub const ANIMATION_SECS: f64 = 0.18;
 
@@ -21,6 +27,48 @@ pub const ANIMATION_SECS: f64 = 0.18;
 struct Slide {
     pieces: Vec<(Piece, Square, Square)>,
     start: f64,
+}
+
+/// Colour of a drawn arrow or circle, chosen by the keys held while drawing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MarkColor {
+    /// No key.
+    Green,
+    /// Shift or Ctrl.
+    Red,
+    /// Alt.
+    Blue,
+    /// Shift+Alt or Ctrl+Alt.
+    Yellow,
+}
+
+impl MarkColor {
+    pub fn from_modifiers(m: Modifiers) -> Self {
+        match (m.shift || m.ctrl || m.command, m.alt) {
+            (false, false) => MarkColor::Green,
+            (true, false) => MarkColor::Red,
+            (false, true) => MarkColor::Blue,
+            (true, true) => MarkColor::Yellow,
+        }
+    }
+
+    fn color32(self) -> Color32 {
+        match self {
+            MarkColor::Green => Color32::from_rgba_unmultiplied_const(21, 120, 27, 190),
+            MarkColor::Red => Color32::from_rgba_unmultiplied_const(190, 30, 30, 190),
+            MarkColor::Blue => Color32::from_rgba_unmultiplied_const(0, 60, 150, 190),
+            MarkColor::Yellow => Color32::from_rgba_unmultiplied_const(225, 160, 0, 200),
+        }
+    }
+}
+
+/// An arrow the user drew with the right mouse button, or a circle when
+/// `from == to`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub from: Square,
+    pub to: Square,
+    pub color: MarkColor,
 }
 
 /// Interaction state that persists between frames.
@@ -40,6 +88,11 @@ pub struct BoardState {
     slide: Option<Slide>,
     /// The user just dropped this move: the piece is already in place.
     dropped: Option<(Square, Square)>,
+    /// Arrows and circles drawn with the right mouse button. Cleared by a
+    /// left click on the board or when a move is played.
+    pub marks: Vec<Mark>,
+    /// Right button held down on this square: an arrow is being drawn.
+    drawing: Option<(Square, MarkColor)>,
 }
 
 impl Default for BoardState {
@@ -54,6 +107,8 @@ impl Default for BoardState {
             shown: None,
             slide: None,
             dropped: None,
+            marks: Vec::new(),
+            drawing: None,
         }
     }
 }
@@ -69,6 +124,15 @@ impl BoardState {
         let (f, r) = (file_of(sq) as f32, rank_of(sq) as f32);
         let (col, row) = if self.flipped { (7.0 - f, r) } else { (f, 7.0 - r) };
         Rect::from_min_size(self.rect.min + vec2(col * s, row * s), Vec2::splat(s))
+    }
+
+    /// Rounding for a square: only the board's four outer corners are rounded.
+    fn corner(&self, r: Rect) -> CornerRadius {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let (top, bottom) = (near(r.min.y, self.rect.min.y), near(r.max.y, self.rect.max.y));
+        let (left, right) = (near(r.min.x, self.rect.min.x), near(r.max.x, self.rect.max.x));
+        let c = |on: bool| if on { BOARD_RADIUS } else { 0 };
+        CornerRadius { nw: c(top && left), ne: c(top && right), sw: c(bottom && left), se: c(bottom && right) }
     }
 
     pub fn square_at(&self, p: Pos2) -> Option<Square> {
@@ -99,6 +163,8 @@ impl BoardState {
             return;
         }
         self.slide = None;
+        self.marks.clear();
+        self.drawing = None;
         let (Some(prev), Some(m)) = (prev, last_move) else { return };
         let follows = chess_engine::legal_moves(&prev).contains(&m) && prev.make_move(m).hash() == pos.hash();
         if !self.animate || !follows || dropped == Some((m.from(), m.to())) {
@@ -114,6 +180,50 @@ impl BoardState {
             }
         }
         self.slide = Some(Slide { pieces, start: now });
+    }
+
+    /// Add a mark, or remove it if the same one is already there. Drawing over
+    /// a mark in another colour recolours it.
+    pub fn toggle_mark(&mut self, mark: Mark) {
+        match self.marks.iter().position(|m| m.from == mark.from && m.to == mark.to) {
+            Some(i) if self.marks[i].color == mark.color => {
+                self.marks.remove(i);
+            }
+            Some(i) => self.marks[i].color = mark.color,
+            None => self.marks.push(mark),
+        }
+    }
+
+    /// Right-button drawing and left-click clearing. Works whether or not the
+    /// user may move: marking up the board is always allowed.
+    fn mark_input(&mut self, ui: &Ui, resp: &egui::Response) {
+        let (sec_down, sec_up, prim_down, mods, latest) = ui.input(|i| {
+            (
+                i.pointer.button_pressed(PointerButton::Secondary),
+                i.pointer.button_released(PointerButton::Secondary),
+                i.pointer.button_pressed(PointerButton::Primary),
+                i.modifiers,
+                i.pointer.latest_pos(),
+            )
+        });
+        let over_board = resp.contains_pointer();
+        if prim_down && over_board {
+            self.marks.clear();
+            self.drawing = None;
+        }
+        if sec_down
+            && over_board
+            && let Some(sq) = latest.and_then(|p| self.square_at(p))
+        {
+            self.drawing = Some((sq, MarkColor::from_modifiers(mods)));
+        }
+        // Releasing off the board cancels the drawing (take() runs either way).
+        if sec_up
+            && let Some((from, color)) = self.drawing.take()
+            && let Some(to) = latest.and_then(|p| self.square_at(p))
+        {
+            self.toggle_mark(Mark { from, to, color });
+        }
     }
 }
 
@@ -162,6 +272,7 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
         state.selected = None;
         state.dragging = None;
     }
+    state.mark_input(ui, &resp);
 
     // ---- interaction ----
     let mut result = None;
@@ -169,7 +280,7 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
         // Use where the button went down, not where the pointer is now: a fast
         // flick can leave the origin square before egui decides it's a drag.
         let press_origin = ui.input(|i| i.pointer.press_origin());
-        if resp.drag_started()
+        if resp.drag_started_by(PointerButton::Primary)
             && let Some(sq) = press_origin.or(resp.interact_pointer_pos()).and_then(|p| state.square_at(p))
             && has_moves(sq)
         {
@@ -177,7 +288,7 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
             state.drag_pos = resp.interact_pointer_pos();
             state.selected = Some(sq);
         }
-        if resp.drag_stopped()
+        if resp.drag_stopped_by(PointerButton::Primary)
             && let Some(from) = state.dragging.take()
         {
             let drop_at = pointer.or(state.drag_pos.take());
@@ -213,23 +324,28 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
         }
     }
 
-    // ---- squares and highlights ----
-    for sq in 0..64u8 {
+    // ---- shadow, squares and highlights ----
+    let shadow = egui::epaint::Shadow { offset: [0, 8], blur: 26, spread: 0, color: Color32::from_black_alpha(140) };
+    ui.painter().add(shadow.as_shape(rect, BOARD_RADIUS));
+    let fill = |sq: Square, color: Color32| {
         let r = state.square_rect(sq);
+        painter.rect_filled(r, state.corner(r), color);
+    };
+    for sq in 0..64u8 {
         let light = (file_of(sq) + rank_of(sq)) % 2 == 1;
-        painter.rect_filled(r, 0.0, if light { LIGHT } else { DARK });
+        fill(sq, if light { LIGHT } else { DARK });
     }
     if let Some(m) = view.last_move {
-        painter.rect_filled(state.square_rect(m.from()), 0.0, LAST_MOVE);
-        painter.rect_filled(state.square_rect(m.to()), 0.0, LAST_MOVE);
+        fill(m.from(), LAST_MOVE);
+        fill(m.to(), LAST_MOVE);
     }
     if let Some(sel) = state.selected {
-        painter.rect_filled(state.square_rect(sel), 0.0, SELECTED);
+        fill(sel, SELECTED);
     }
     if state.dragging.is_some()
         && let Some(sq) = pointer.and_then(|p| state.square_at(p))
     {
-        painter.rect_filled(state.square_rect(sq), 0.0, HOVER);
+        fill(sq, HOVER);
     }
     if pos.in_check() {
         let k = state.square_rect(pos.king_sq(pos.side_to_move()));
@@ -305,6 +421,24 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
         arrow(&painter, state.square_rect(m.from()).center(), state.square_rect(m.to()).center(), s, s * 0.14, c);
     }
 
+    // ---- the user's arrows and circles, and the one being drawn ----
+    let drawing = state.drawing.and_then(|(from, color)| {
+        let to = ui.input(|i| i.pointer.latest_pos()).and_then(|p| state.square_at(p))?;
+        Some(Mark { from, to, color })
+    });
+    for m in state.marks.iter().chain(drawing.iter()) {
+        let c = m.color.color32();
+        if m.from == m.to {
+            let r = state.square_rect(m.from);
+            painter.circle_stroke(r.center(), s * 0.46, Stroke::new(s * 0.07, c));
+        } else {
+            arrow(&painter, state.square_rect(m.from).center(), state.square_rect(m.to).center(), s, s * 0.15, c);
+        }
+    }
+    if drawing.is_some() {
+        ui.ctx().request_repaint();
+    }
+
     // ---- rating badge (top-right corner of the square) ----
     if let Some((sq, color, symbol)) = view.badge {
         let r = state.square_rect(sq);
@@ -323,16 +457,16 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
         ui.ctx().request_repaint();
     }
 
-    painter.rect_stroke(rect, 2.0, Stroke::new(2.0, Color32::from_gray(40)), egui::StrokeKind::Outside);
     result
 }
 
 fn arrow(painter: &egui::Painter, a: Pos2, b: Pos2, s: f32, width: f32, color: Color32) {
     let dir = (b - a).normalized();
     let tip = b - dir * s * 0.18;
-    painter.line_segment([a + dir * s * 0.2, tip - dir * s * 0.25], Stroke::new(width, color));
-    let perp = vec2(-dir.y, dir.x);
     let head = width / 0.14;
+    // The shaft stops where the head starts, so see-through colours don't overlap.
+    painter.line_segment([a + dir * s * 0.2, tip - dir * head * 0.29], Stroke::new(width, color));
+    let perp = vec2(-dir.y, dir.x);
     painter.add(egui::Shape::convex_polygon(
         vec![
             tip + dir * head * 0.12,
@@ -344,28 +478,38 @@ fn arrow(painter: &egui::Painter, a: Pos2, b: Pos2, s: f32, width: f32, color: C
     ));
 }
 
+/// Width of [`eval_bar`].
+pub const EVAL_BAR_WIDTH: f32 = 26.0;
+
 /// Vertical evaluation bar; `white_frac` in [0,1] is White's share.
 pub fn eval_bar(ui: &mut Ui, height: f32, white_frac: f32, label: &str, flipped: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(34.0, height), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(EVAL_BAR_WIDTH, height), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 3.0, Color32::from_gray(35));
+    let r = CornerRadius::same(6);
+    p.rect_filled(rect, r, Color32::from_rgb(0x3a, 0x37, 0x33));
     let h = rect.height() * white_frac.clamp(0.0, 1.0);
-    let white_rect = if flipped {
-        Rect::from_min_size(rect.min, vec2(rect.width(), h))
+    let (white_rect, wr) = if flipped {
+        (Rect::from_min_size(rect.min, vec2(rect.width(), h)), CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 })
     } else {
-        Rect::from_min_max(pos2(rect.min.x, rect.max.y - h), rect.max)
+        (Rect::from_min_max(pos2(rect.min.x, rect.max.y - h), rect.max), CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 })
     };
-    p.rect_filled(white_rect, 3.0, Color32::from_gray(235));
+    p.rect_filled(white_rect, wr, Color32::from_rgb(0xef, 0xe9, 0xdf));
+    // A tick at the middle shows "equal".
+    p.line_segment(
+        [pos2(rect.min.x, rect.center().y), pos2(rect.min.x + 5.0, rect.center().y)],
+        Stroke::new(1.0, Color32::from_rgb(0xc8, 0x80, 0x3f)),
+    );
     // Label sits at the far edge of whichever side is ahead, in contrast colour.
     let white_ahead = white_frac >= 0.5;
     let at_bottom = white_ahead != flipped;
-    let color = if white_ahead { Color32::from_gray(30) } else { Color32::from_gray(230) };
+    let color = if white_ahead { Color32::from_rgb(0x26, 0x24, 0x21) } else { Color32::from_rgb(0xec, 0xe6, 0xdc) };
     let (anchor, at) = if at_bottom {
-        (Align2::CENTER_BOTTOM, rect.center_bottom() - vec2(0.0, 4.0))
+        (Align2::CENTER_BOTTOM, rect.center_bottom() - vec2(0.0, 5.0))
     } else {
-        (Align2::CENTER_TOP, rect.center_top() + vec2(0.0, 4.0))
+        (Align2::CENTER_TOP, rect.center_top() + vec2(0.0, 5.0))
     };
-    p.text(at, anchor, label, FontId::proportional(10.0), color);
+    let label = label.trim_start_matches('+');
+    p.text(at, anchor, label, FontId::proportional(10.5), color);
 }
 
 /// Promotion pieces in the order offered to the user.

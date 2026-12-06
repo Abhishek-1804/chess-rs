@@ -51,6 +51,11 @@ impl ReviewState {
         self.job.is_some()
     }
 
+    /// The game's opening (the last named position in it).
+    pub fn opening(&self) -> Option<chess_engine::openings::Opening> {
+        chess_engine::openings::of_game(&self.game)
+    }
+
     /// White-relative score of position `i`, from the review or the partial results.
     pub fn score_at(&self, i: usize) -> Option<i32> {
         match &self.review {
@@ -294,6 +299,9 @@ impl ChessApp {
         let term = st.pgn.tag("Termination").unwrap_or("").to_string();
         ui.label(format!("{white} vs {black}"));
         ui.label(RichText::new(format!("{} {term}", st.pgn.result)).weak());
+        if let Some(o) = st.opening() {
+            ui.label(RichText::new(format!("{} · {}", o.eco, o.name)).strong());
+        }
         ui.separator();
 
         // ---- run / progress ----

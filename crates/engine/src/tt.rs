@@ -157,32 +157,6 @@ impl TranspositionTable {
         s.data.store(data, Relaxed);
     }
 
-    /// Insert a raw (key, data) pair, e.g. from the on-disk cache. Only
-    /// replaces an existing entry if the incoming one is at least as deep.
-    pub fn insert_raw(&self, hash: u64, data: u64) {
-        let Some(mut e) = TtEntry::unpack(data) else { return };
-        let s = self.slot(hash);
-        let old_data = s.data.load(Relaxed);
-        if let Some(old) = TtEntry::unpack(old_data)
-            && old.depth > e.depth
-        {
-            return;
-        }
-        e.age = self.age();
-        let data = e.pack();
-        s.key.store(hash ^ data, Relaxed);
-        s.data.store(data, Relaxed);
-    }
-
-    /// Iterate over all valid entries as (hash, packed data).
-    pub fn entries(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
-        self.slots.iter().filter_map(|s| {
-            let data = s.data.load(Relaxed);
-            let key = s.key.load(Relaxed) ^ data;
-            TtEntry::unpack(data).map(|_| (key, data))
-        })
-    }
-
     /// Permille of a sample of slots that are filled in the current search.
     pub fn hashfull(&self) -> usize {
         let n = self.slots.len().min(1000);

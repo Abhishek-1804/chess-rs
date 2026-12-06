@@ -7,6 +7,9 @@ rust = { version = "1.99.1", components = "rustfmt,clippy" }
 
 [env]
 CARGO_TERM_COLOR = "always"
+# Development runs keep games/ in the project folder. A downloaded
+# release uses the operating system's per-user folders instead (see README).
+CHESS_RS_DATA_DIR = "{{config_root}}"
 
 [tasks.setup]
 description = "Install the Rust toolchain and pre-build everything (first-time setup)"
@@ -62,23 +65,23 @@ run = "cargo test --release -p chess-engine -- --ignored"
 
 [tasks.review]
 description = "Review PGN games in the terminal (chess.com-style), e.g. `mise run review -- my_game.pgn --depth 16`"
-run = "cargo run -q --release -p chess-engine --bin chess-cli -- review"
+run = "cargo run -q --release -p chess-rs --bin chess-cli -- review"
 
 [tasks.cli]
 description = "Run any chess-cli command, e.g. `mise run cli -- help` or `mise run cli -- mate 3 --fen \"<FEN>\"`"
-run = "cargo run -q --release -p chess-engine --bin chess-cli --"
+run = "cargo run -q --release -p chess-rs --bin chess-cli --"
 
 [tasks.perft]
 description = "Count move-tree leaves, e.g. `mise run perft -- 6` or `mise run perft -- 5 --fen \"<FEN>\" --divide`"
-run = "cargo run -q --release -p chess-engine --bin chess-cli -- perft"
+run = "cargo run -q --release -p chess-rs --bin chess-cli -- perft"
 
 [tasks.bench]
 description = "Search speed benchmark, e.g. `mise run bench -- --depth 14 --threads 8`"
-run = "cargo run -q --release -p chess-engine --bin chess-cli -- bench"
+run = "cargo run -q --release -p chess-rs --bin chess-cli -- bench"
 
 [tasks.analyze]
 description = "Analyse a position from the terminal, e.g. `mise run analyze -- --fen \"<FEN>\" --depth 18`"
-run = "cargo run -q --release -p chess-engine --bin chess-cli -- search"
+run = "cargo run -q --release -p chess-rs --bin chess-cli -- search"
 
 [tasks.lint]
 description = "Clippy with warnings as errors"
@@ -108,6 +111,21 @@ run = "ls -1 games/*.pgn 2>/dev/null || echo 'No saved games yet'"
 description = "Delete all saved games (games/)"
 run = "rm -rf games"
 
-[tasks."cache:clear"]
-description = "Delete the persistent position cache (cache/positions.bin)"
-run = "rm -rf cache"
+
+[tasks.dist]
+description = "Build the portable download for this computer into dist/ (same as the release workflow)"
+run = '''
+set -e
+target=$(rustc -vV | sed -n 's/^host: //p')
+case "$target" in
+  x86_64-*) flags="-C target-cpu=x86-64-v2" ;;
+  aarch64-apple-*) flags="-C target-cpu=apple-m1" ;;
+  *) flags="" ;;
+esac
+RUSTFLAGS="$flags" cargo build --release --locked --target "$target" -p chess-rs -p chess-engine --bins
+scripts/package.sh "$target" "target/$target/release" dist
+'''
+
+[tasks.changelog]
+description = "Preview the release notes: commits since the last version tag (or for a tag: `-- v0.1.0`)"
+run = "scripts/changelog.sh"

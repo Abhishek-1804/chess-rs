@@ -4,15 +4,24 @@ description = "Play chess against a fast engine in a native GUI"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 blake3 = "1"
 chess-engine = { path = "../engine" }
+directories = "6"
 eframe = "0.37"
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 iroh = "1.5"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros", "io-util", "net"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+
+[build-dependencies]
+winresource = "0.1.34"

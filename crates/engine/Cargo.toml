@@ -4,13 +4,11 @@ description = "Bitboard chess engine: magic move generation, lock-free TT, Lazy 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 build = "build.rs"
 
 [lib]
 name = "chess_engine"
-
-[[bin]]
-name = "chess-cli"
-path = "src/bin/cli.rs"
 
 [dependencies]

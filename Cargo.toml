@@ -7,6 +7,8 @@ default-members = ["crates/engine", "crates/gui"]
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
+repository = "https://github.com/Abhishek-1804/chess-rs"
 
 [profile.dev]
 # The engine is unusably slow at opt-level 0; keep debug builds playable.

@@ -21,7 +21,6 @@ fn cfg() -> AppConfig {
         depth: 4,
         threads: 1,
         hash_mb: 16,
-        cache_path: None,
         mode: Mode::HumanVsBot,
         side: SidePick::White,
         fen: None,
@@ -29,6 +28,8 @@ fn cfg() -> AppConfig {
         games_dir: None,
         review_depth: 5,
         network: Network::local(),
+        sounds: false,
+        check_updates: false,
     }
 }
 
@@ -292,42 +293,6 @@ fn new_game_as_black_lets_bot_open() {
 }
 
 #[test]
-fn repeated_positions_are_answered_from_cache() {
-    let mut h = harness(AppConfig { side: SidePick::Black, depth: 6, ..cfg() });
-    wait(&mut h, "first bot move", |a| a.game.ply_count() == 1);
-    let first = app(&h).game.moves()[0];
-    assert!(!app(&h).last_search.as_ref().unwrap().from_cache);
-    click_button(&mut h, "New game");
-    wait(&mut h, "second bot move", |a| a.game.ply_count() == 1);
-    let ls = app(&h).last_search.as_ref().unwrap();
-    assert!(ls.from_cache, "the same position should be answered instantly from the cache");
-    assert_eq!(app(&h).game.moves()[0], first);
-    wait(&mut h, "live cache stats", |a| a.cache_stats.hits >= 1 && a.cache_stats.root_entries >= 1);
-}
-
-#[test]
-fn cache_persists_across_app_instances() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cache-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let path = dir.join("positions.bin");
-    let config = AppConfig { side: SidePick::Black, depth: 6, cache_path: Some(path.clone()), ..cfg() };
-
-    let mut h = harness(config.clone());
-    wait(&mut h, "bot move", |a| a.game.ply_count() == 1);
-    app_mut(&mut h).shutdown(); // saves the cache
-    drop(h);
-    assert!(path.exists(), "cache file written");
-
-    let mut h = harness(config);
-    wait(&mut h, "cache load", |a| a.cache_ready);
-    assert!(app(&h).cache_stats.root_entries >= 1);
-    wait(&mut h, "bot move", |a| a.game.ply_count() == 1);
-    assert!(app(&h).last_search.as_ref().unwrap().from_cache);
-    app_mut(&mut h).shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn resign_ends_the_game() {
     let mut h = harness(cfg());
     click_button(&mut h, "Resign");
@@ -342,6 +307,12 @@ fn render_screenshots() {
         h.step();
     }
     h.render().unwrap().save(shots_dir().join("01-start.png")).unwrap();
+    app_mut(&mut h).update =
+        Some(chess_rs::update::Release { version: "0.2.0".into(), url: "https://example.com".into() });
+    h.step();
+    h.render().unwrap().save(shots_dir().join("10-update-notice.png")).unwrap();
+    app_mut(&mut h).update = None;
+    h.step();
     click_square(&mut h, "e2");
     h.step();
     h.render().unwrap().save(shots_dir().join("02-selected.png")).unwrap();
@@ -557,6 +528,125 @@ fn review_a_pasted_pgn() {
     assert!(!app(&h).review.as_ref().unwrap().is_running());
 }
 
+// ---------------------------------------------------------------- marking up the board
+
+fn right_drag(h: &mut H, from: &str, to: &str, mods: egui::Modifiers) {
+    let (a, b) = (center(h, from), center(h, to));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: mods,
+    };
+    h.hover_at(a);
+    h.step();
+    h.event(egui::Event::ModifiersChanged(mods));
+    h.event(button(a, true));
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(a + (b - a) * (i as f32 / 4.0));
+        h.step();
+    }
+    h.event(button(b, false));
+    h.step();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+}
+
+#[test]
+fn right_click_draws_arrows_and_circles() {
+    use chess_rs::board::{Mark, MarkColor};
+    let mut h = harness_with(AppConfig { mode: Mode::HumanVsHuman, ..cfg() }, true);
+    let sq = |s: &str| parse_sq(s).unwrap();
+    let none = egui::Modifiers::NONE;
+
+    right_drag(&mut h, "e2", "e4", none);
+    assert_eq!(app(&h).board.marks, [Mark { from: sq("e2"), to: sq("e4"), color: MarkColor::Green }]);
+    assert_eq!(app(&h).game.ply_count(), 0, "a right-drag never moves a piece");
+    assert_eq!(app(&h).board.selected, None);
+
+    right_drag(&mut h, "d5", "d5", none); // a right-click circles the square
+    right_drag(&mut h, "g1", "f3", egui::Modifiers::SHIFT);
+    right_drag(&mut h, "c4", "f7", egui::Modifiers::ALT);
+    let marks = &app(&h).board.marks;
+    assert_eq!(marks.len(), 4);
+    assert!(marks.contains(&Mark { from: sq("d5"), to: sq("d5"), color: MarkColor::Green }));
+    assert!(marks.contains(&Mark { from: sq("g1"), to: sq("f3"), color: MarkColor::Red }));
+    assert!(marks.contains(&Mark { from: sq("c4"), to: sq("f7"), color: MarkColor::Blue }));
+    h.render().unwrap().save(shots_dir().join("09-arrows-and-circles.png")).unwrap();
+
+    // Drawing the same arrow again removes it; another colour recolours it.
+    right_drag(&mut h, "e2", "e4", none);
+    right_drag(&mut h, "d5", "d5", egui::Modifiers::SHIFT);
+    let marks = &app(&h).board.marks;
+    assert_eq!(marks.len(), 3);
+    assert!(marks.contains(&Mark { from: sq("d5"), to: sq("d5"), color: MarkColor::Red }));
+
+    // A left click clears them all.
+    click_square(&mut h, "a5");
+    assert!(app(&h).board.marks.is_empty());
+
+    // So does playing a move.
+    right_drag(&mut h, "e7", "e5", none);
+    assert_eq!(app(&h).board.marks.len(), 1);
+    click_square(&mut h, "e2");
+    assert_eq!(app(&h).board.marks.len(), 0, "the click that picks up a piece clears them");
+    right_drag(&mut h, "e7", "e5", none);
+    click_square(&mut h, "e4");
+    assert_eq!(app(&h).game.san_moves(), ["e4"]);
+    assert!(app(&h).board.marks.is_empty());
+}
+
+#[test]
+fn the_opening_is_named_as_you_play_and_review() {
+    let mut h = harness(AppConfig { mode: Mode::HumanVsHuman, ..cfg() });
+    assert!(app(&h).opening().is_none());
+    click_square(&mut h, "e2");
+    click_square(&mut h, "e4");
+    click_square(&mut h, "c7");
+    click_square(&mut h, "c5");
+    assert_eq!(app(&h).opening().map(|o| o.name), Some("Sicilian Defense"));
+    assert!(h.query_by_label("B20 · Sicilian Defense").is_some(), "shown in the side panel");
+    // Stepping back through the moves names the earlier position.
+    h.key_press(egui::Key::ArrowLeft);
+    h.step();
+    assert_eq!(app(&h).opening().map(|o| o.name), Some("King's Pawn Game"));
+
+    app_mut(&mut h).open_review(
+        chess_engine::pgn::parse_one("1. e4 e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 *").unwrap(),
+        None,
+        false,
+    );
+    h.step();
+    h.step();
+    let st = app(&h).review.as_ref().unwrap();
+    assert_eq!(st.opening().map(|o| o.name), Some("Philidor Defense"));
+    assert!(h.query_by_label_contains("Philidor Defense").is_some(), "shown in Game Review");
+}
+
+#[test]
+fn update_notice_links_to_the_download_and_can_be_hidden() {
+    let mut h = harness(cfg());
+    assert!(app(&h).update.is_none(), "tests never ask GitHub");
+    let url = "https://github.com/example/chess-rs/releases/tag/v9.0.0";
+    app_mut(&mut h).update = Some(chess_rs::update::Release { version: "9.0.0".into(), url: url.into() });
+    h.step();
+    let text = format!("chess-rs 9.0.0 is out (you have {})", chess_rs::update::CURRENT);
+    assert!(h.query_by_label(&text).is_some(), "notice shown");
+    h.get_by_label("Download").click();
+    h.step();
+    let opened = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .any(|c| matches!(c, egui::OutputCommand::OpenUrl(o) if o.url == url));
+    assert!(opened, "Download opens the release page");
+    click_button(&mut h, "×");
+    assert!(app(&h).update_dismissed);
+    assert!(h.query_by_label(&text).is_none(), "notice hidden");
+}
+
 // ---------------------------------------------------------------- online
 
 /// Step two apps until `cond` holds (their network threads run in real time).
@@ -757,4 +847,32 @@ fn every_mode_is_a_visible_button() {
         assert_eq!(app(&h).mode, m);
     }
     assert!(app(&h).status_text().contains("host a game"));
+}
+
+#[test]
+fn each_kind_of_move_gets_its_sound() {
+    use chess_rs::sound::Sound;
+    let at = |fen: &str| harness(AppConfig { mode: Mode::HumanVsHuman, fen: Some(fen.into()), ..cfg() });
+    // A quiet move, then a capture.
+    let mut h = at("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1");
+    click_square(&mut h, "e1");
+    click_square(&mut h, "d1");
+    assert_eq!(app(&h).last_sound, Some(Sound::Move));
+    click_square(&mut h, "d5");
+    click_square(&mut h, "e4");
+    assert_eq!(app(&h).last_sound, Some(Sound::Capture));
+    // Castling, then a check.
+    let mut h = at("4k3/8/8/8/8/8/8/4K2R w K - 0 1");
+    drag_piece(&mut h, "e1", "g1");
+    assert_eq!(app(&h).last_sound, Some(Sound::Castle));
+    click_square(&mut h, "e8");
+    click_square(&mut h, "d8");
+    click_square(&mut h, "f1");
+    click_square(&mut h, "d1");
+    assert_eq!(app(&h).last_sound, Some(Sound::Check));
+    // Checkmate plays the end-of-game chime, not a move sound.
+    let mut h = at("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1");
+    drag_piece(&mut h, "d1", "d8");
+    h.step();
+    assert_eq!(app(&h).last_sound, Some(Sound::GameEnd { lost: false }));
 }

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use chess_rs::library::GameLibrary;
 use chess_rs::selfplay::{SelfPlay, generate};
-use chess_rs::{AppConfig, ChessApp, Mode, SidePick, default_cache_path, default_games_dir};
+use chess_rs::{AppConfig, ChessApp, Mode, SidePick, default_games_dir};
 
 const USAGE: &str = "\
 chess-rs — play chess against a multi-threaded alpha-beta engine
@@ -26,30 +26,36 @@ OPTIONS:
   -t, --threads <N>    Search threads                              [default: all cores]
       --hash <MB>      Transposition table size in MiB             [default: 1024]
       --fen <FEN>      Start from a custom position
-      --cache <PATH>   Position cache file      [default: <project>/cache/positions.bin]
-      --no-cache       Do not read or write the on-disk position cache
-      --games-dir <P>  Where games are saved                   [default: <project>/games]
+      --games-dir <P>  Where games are saved    [default: see SAVED GAMES below]
       --no-games       Do not save games
+      --no-sounds      Start with move sounds off
+      --no-update-check  Don't ask GitHub whether a newer version is out
+                       (or set CHESS_RS_NO_UPDATE_CHECK=1)
       --review-depth <N>  Search depth for Game Review (1-40)   [default: 14]
       --elo            List the estimated Elo of every depth
+  -V, --version        Show the version
   -h, --help           Show this help
 
 SELFPLAY OPTS:
       --games <N>      Number of games                             [default: 6]
   -d, --depth <N>      Search depth for both sides                 [default: 4]
   -t, --threads <N>    Search threads                              [default: all cores]
-      --games-dir <P>  Output folder                   [default: <project>/games]
+      --games-dir <P>  Output folder              [default: the games folder]
+
+SAVED GAMES:
+  Games are saved as PGN files in your user folder:
+    Linux    ~/.local/share/chess-rs/games
+    macOS    ~/Library/Application Support/chess-rs/games
+    Windows  %APPDATA%\\chess-rs\\data\\games
+  Set CHESS_RS_DATA_DIR=<folder> to use <folder>/games instead.
 ";
 
 fn parse_args() -> Result<AppConfig, String> {
     let mut cfg = AppConfig {
-        cache_path: Some(default_cache_path()),
         games_dir: Some(default_games_dir()),
+        check_updates: !chess_rs::update::disabled_by_env(),
         ..AppConfig::default()
     };
-    if let Ok(p) = std::env::var("CHESS_RS_CACHE") {
-        cfg.cache_path = Some(p.into());
-    }
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = |name: &str| args.next().ok_or(format!("{name} needs a value"));
@@ -69,10 +75,10 @@ fn parse_args() -> Result<AppConfig, String> {
             "-t" | "--threads" => cfg.threads = val("--threads")?.parse().map_err(|_| "threads must be a number")?,
             "--hash" => cfg.hash_mb = val("--hash")?.parse().map_err(|_| "hash must be a number (MiB)")?,
             "--fen" => cfg.fen = Some(val("--fen")?),
-            "--cache" => cfg.cache_path = Some(val("--cache")?.into()),
-            "--no-cache" => cfg.cache_path = None,
             "--games-dir" => cfg.games_dir = Some(val("--games-dir")?.into()),
             "--no-games" => cfg.games_dir = None,
+            "--no-sounds" => cfg.sounds = false,
+            "--no-update-check" => cfg.check_updates = false,
             "--review-depth" => {
                 cfg.review_depth = val("--review-depth")?.parse().map_err(|_| "review depth must be a number")?
             }
@@ -116,9 +122,32 @@ fn selfplay(args: &[String]) -> Result<(), String> {
         println!("  game {}: {summary} -> {}", i + 1, path.file_name().unwrap_or_default().to_string_lossy());
     })
     .map_err(|e| e.to_string())?;
-    println!("Done. Open the Games tab (mise run play) to browse and review them.");
+    println!("Done. Open the Games tab in chess-rs to browse and review them.");
     Ok(())
 }
+
+/// On Windows, chess-rs is a console program so that `--help`, `online` and `selfplay`
+/// work in a terminal. When it is started by double-clicking, Windows opens a console
+/// window just for it; close that window so only the game shows.
+#[cfg(windows)]
+fn hide_console_if_double_clicked() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut ids = [0u32; 2];
+    // SAFETY: plain Win32 calls; `ids` outlives the call and its length is passed.
+    unsafe {
+        // Only this process attached to the console: nobody else (no shell) is using it.
+        if GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_console_if_double_clicked() {}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -129,6 +158,10 @@ fn main() -> ExitCode {
             out += &format!("{d:>5}  {}\n", chess_rs::app::strength_label(d).trim_start_matches("≈ "));
         }
         let _ = std::io::stdout().write_all(out.as_bytes()); // ignore a closed pipe (| head)
+        return ExitCode::SUCCESS;
+    }
+    if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
+        println!("chess-rs {}", chess_rs::update::CURRENT);
         return ExitCode::SUCCESS;
     }
     if args.first().map(String::as_str) == Some("online") {
@@ -156,14 +189,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("chess-rs")
-            .with_app_id("chess-rs")
-            .with_inner_size([1180.0, 820.0])
-            .with_min_inner_size([760.0, 560.0]),
-        ..Default::default()
-    };
+    hide_console_if_double_clicked();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("chess-rs")
+        .with_app_id("chess-rs")
+        .with_inner_size([1180.0, 820.0])
+        .with_min_inner_size([760.0, 560.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     let result =
         eframe::run_native("chess-rs", options, Box::new(move |cc| Ok(Box::new(ChessApp::new(&cc.egui_ctx, cfg)))));
     match result {

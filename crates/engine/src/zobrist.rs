@@ -1,7 +1,7 @@
 //! Zobrist keys, generated at compile time with a fixed seed.
 //!
-//! The keys are deterministic across builds and runs, which is what makes the
-//! on-disk position cache valid from one session to the next.
+//! The keys are deterministic across builds and runs, so hashes (and test
+//! results that depend on them) are reproducible.
 
 pub struct Zobrist {
     pub pieces: [[u64; 64]; 12],

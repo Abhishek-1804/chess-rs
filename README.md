@@ -1,39 +1,121 @@
 # chess-rs
 
-Play chess against a fast, multi-threaded engine in a native desktop GUI, written in Rust.
+**Chess on your own computer, with the features you'd expect from a chess website.**
+Download one app and you can play bots of any strength, review your games with an engine,
+look at positions, and play friends online with a short code. There's no account, browser, server or ads,
+and nothing leaves your computer except the moves of an online game.
+
+That's the goal of this project: a local download of chess with all the important features.
+See [What's there and what's next](#whats-there-and-whats-next) for how close it is.
 
 > **Note:** this project is entirely vibecoded. It was built end-to-end by an
 > AI coding agent (Claude) from a few lines of instructions, with no hand-written
 > code. It is backed by a large test suite (below), but read it with that in mind.
 
-## Quick start
+## Download
 
-The only thing you need installed is **[mise](https://mise.jdx.dev)**. mise downloads
-the pinned Rust toolchain and runs every task for you. You don't need to know Rust.
+Get the file for your system from the **[latest release](https://github.com/Abhishek-1804/chess-rs/releases/latest)**:
 
-```sh
-git clone <this repo> chess-rs && cd chess-rs
-mise trust          # allow this project's mise.toml
-mise run setup      # first time only: installs Rust + builds (a few minutes)
-mise run play       # play!
-```
+| System | File | How to start |
+|---|---|---|
+| **Windows** 10/11 (64-bit) | `chess-rs-<version>-windows-x86_64.zip` | Unzip, double-click `chess-rs.exe` |
+| **macOS** 11+ (Apple Silicon and Intel) | `chess-rs-<version>-macos-universal.dmg` | Open, drag **chess-rs** to Applications |
+| **Linux** (x86-64 or ARM64) | `chess-rs-<version>-linux-<arch>.tar.gz` | Unpack, run `./chess-rs`, or `./install.sh` to add it to your app launcher |
 
-`mise tasks` lists every available task.
+**The first time you open it**, Windows and macOS warn you because the app isn't signed
+by a paid developer certificate:
 
-### Playing
+- **Windows**: "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **macOS**: "Apple could not verify chess-rs". Open **System Settings → Privacy & Security**,
+  scroll down and click **Open Anyway**.
+
+Each download also includes `chess-cli`, the command-line tool (see [below](#command-line-tool-chess-cli)).
+
+### Updates
+
+When a new version is out, a notice at the top of the window says so, with a **Download**
+button that opens its download page. Install it the same way as the first time (your games stay
+where they are). The app never downloads or installs anything by itself.
+
+To know, the app asks GitHub for the latest version number once each time it starts. That is the
+only internet request it makes apart from online play, and nothing is stored. To turn it off,
+start it with `--no-update-check`, or set the environment variable `CHESS_RS_NO_UPDATE_CHECK=1`.
+
+### Where your games are kept
+
+Every game is saved automatically as a small text file (PGN, a few KB each). That is the only
+thing chess-rs stores on your computer:
+
+| System | Saved games |
+|---|---|
+| Linux | `~/.local/share/chess-rs/games` |
+| macOS | `~/Library/Application Support/chess-rs/games` |
+| Windows | `%APPDATA%\chess-rs\data\games` |
+
+To keep them somewhere else (for example on a USB stick), set the environment variable
+`CHESS_RS_DATA_DIR` to that folder; the app then uses `<folder>/games`. To uninstall, delete
+the app (Linux: `./install.sh --uninstall`), and delete the folder above if you don't want to
+keep your games.
+
+## What's there and what's next
+
+| | Feature | Status |
+|---|---|---|
+| ♟ | Play against a bot, about 1300 to 3000 Elo | ✅ |
+| 👀 | Watch the bot play itself | ✅ |
+| 👥 | Two players on one computer | ✅ |
+| 🌐 | Play a friend online with a short code (no account) | ✅ |
+| 🔍 | Game Review: accuracy, move ratings (Brilliant … Blunder), eval graph, better moves | ✅ |
+| 💾 | Every game saved automatically, in the standard PGN format | ✅ |
+| 💡 | Hints, undo, flip board, load a position (FEN), copy FEN/PGN | ✅ |
+| 🏹 | Draw arrows and circles on the board (right-click) | ✅ |
+| 📖 | Opening names (about 3,800 openings) | ✅ |
+| 🔊 | Move, capture, check and game-end sounds | ✅ |
+| ⌨️ | Command-line tool for scripts and AI agents: play, check every rule, review, analyse, JSON output | ✅ |
+| 🔌 | Standard engine protocol (UCI), so other chess programs can use the engine | ✅ |
+| 🔔 | A notice when a new version is out, with a link to download it | ✅ |
+| 📦 | Downloads for Windows, macOS and Linux | ✅ |
+| 🐣 | Easier bots for beginners (below 1300) | Planned |
+| ⏱ | Clocks and time controls (blitz, rapid, increment) | Planned |
+| 🔁 | Rematch after an online game | Planned |
+| ⚙️ | Saved settings, board themes | Planned |
+| 🧪 | Free analysis board with a live evaluation bar | Planned |
+
+## Playing
+
+The board sits between two player bars: each shows who plays that side (with the bot's
+estimated rating), the pieces they have captured, their material lead, and whose turn it is.
+The side panel holds the move list, the game controls and the setup for the next game; when a
+game ends, a card offers **Play again** or **Review game**.
 
 - **Move**: click a piece, then click a destination, or drag and drop. Legal moves show as dots and capture targets as rings.
   Moves slide into place (turn this off with *Animate moves*).
 - **Promotion**: a picker lets you choose queen, rook, bishop or knight.
-- **Bot strength**: set the *depth* slider (1–40 plies) and the *threads* slider (defaults to all CPU cores).
-  The estimated Elo for the chosen depth shows under the slider (see [How strong is the bot?](#how-strong-is-the-bot)).
-  Depth 10–14 replies almost instantly. Above about 20, use **Move now** to cut a long think short.
-- **While the bot thinks**, the side panel shows a live count of the positions it has searched, plus positions per second and elapsed time.
-- **Other controls**: Undo, Hint (shows a blue arrow), Flip board, Resign, move list with history review,
-  Copy FEN/PGN, Load FEN.
+- **Mark up the board**: right-click a square to circle it, or right-drag to draw an arrow.
+  They are green; hold Shift for red, Alt for blue, or both for yellow. Drawing the same one
+  again removes it. A left click on the board, or the next move, clears them.
+- **Opening name**: the side panel names the opening being played (e.g. *C65 · Ruy Lopez:
+  Berlin Defense*). It is matched by position, so transpositions are named too.
 - **Modes** (buttons at the top of the side panel): Human vs Bot, Bot vs Bot (watch it play
   itself; each game opens with a random line from a built-in opening book, so games differ),
-  Human vs Human, and Online (against a friend on another computer, see below).
+  Human vs Human, and Online.
+- **Bot strength**: the *depth* slider (1–40) sets how far ahead the bot looks. The estimated
+  Elo for the chosen depth shows under the slider. Depth 10–14 replies almost instantly; above
+  about 20, use **Move now** to cut a long think short. *Engine details* shows the bot's search
+  and a *threads* slider (all CPU cores by default).
+- **While the bot thinks**, the side panel shows how many positions it has searched, and how fast.
+- **Other controls**: Undo, Hint (shows a blue arrow), Flip board, Resign, move list with history review,
+  Copy FEN/PGN, Load FEN.
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+Z | Undo |
+| Ctrl+N | New game |
+| H | Hint |
+| F | Flip board |
+| Space | Bot: move now |
+| ← / → / Home / End | Review game history |
+| Esc | Deselect / cancel promotion |
 
 ### How strong is the bot?
 
@@ -59,6 +141,7 @@ measurements used one search thread; the app's default of all cores is a little 
 same depth. `mise run elo` lists every depth, and `mise run elo:calibrate` repeats the
 measurement (it needs a Stockfish binary: `--stockfish <PATH>`).
 
+
 ### Playing online
 
 Play someone on another computer, over the internet, with a short code. No account, server
@@ -72,18 +155,13 @@ or port forwarding needed.
    decides the colours; Black sees the board from their side.
 
 During the game you can **Offer draw** (the opponent accepts or declines), **Resign**, or
-**Leave**. There are no take-backs or hints. Online games are saved in `games/` like any
-other, so you can review them afterwards.
+**Leave**. There are no take-backs or hints. Online games are saved like any other, so you can
+review them afterwards.
 
-You can also play from the terminal, against the app or another terminal:
-
-```sh
-mise run online -- host                  # prints a code; --color white|black|random, --fen <FEN>
-mise run online -- join K7QM-X2PA
-```
-
-Type moves (`e4`, `Nf3`, `O-O`, `e7e8q`) or `draw`, `decline`, `resign`, `board`, `quit`.
-Moves typed before your turn are queued as premoves, so you can also pipe a game in.
+You can also play from a terminal, against the app or another terminal:
+`chess-rs online host` prints a code (`--color white|black|random`, `--fen <FEN>`), and
+`chess-rs online join K7QM-X2PA` joins. Type moves (`e4`, `Nf3`, `O-O`, `e7e8q`) or `draw`,
+`decline`, `resign`, `board`, `quit`.
 
 **How it works:** the two apps connect peer to peer with [iroh](https://www.iroh.computer)
 (QUIC with hole-punching), falling back to a free public relay when a direct connection isn't
@@ -95,25 +173,17 @@ started turns away everyone else.
 
 ### Saved games
 
-Every game is saved automatically as a standard PGN file in `games/`. The file is rewritten
-after every move, so nothing is lost if the app closes mid-game, and it opens in any chess program.
-The **Games** tab lists them newest first, with result, length and review accuracy, plus
-**Review** and **Delete** buttons. You can also paste any PGN there to review it.
-
-To fill the library quickly, let the bot play itself:
-
-```sh
-mise run games:generate                          # 6 games at depth 4
-mise run games:generate -- --games 10 --depth 6
-```
-
-Each self-play game opens with a random line from the opening book, so the games differ.
+Every game is saved as a standard PGN file (see [Where your games are kept](#where-your-games-are-kept)).
+The file is rewritten after every move, so nothing is lost if the app closes mid-game, and it
+opens in any chess program. The **Games** tab lists them newest first, with result, length and
+review accuracy, plus **Review** and **Delete** buttons. You can also paste any PGN there to review it.
 
 ### Game Review (like chess.com)
 
 Open **Game Review** (from the Play tab's *Game review* button, or **Review** in the Games
 tab). The engine analyses every position and shows:
 
+- the **opening** the game followed;
 - an **accuracy** score per player (a published accuracy formula on win-percentage loss);
 - a rating for every move: **Brilliant** (a sound piece sacrifice), **Great** (the only good
   move), **Best**, **Excellent**, **Good**, **Inaccuracy**, **Mistake**, **Miss** (failing to
@@ -126,176 +196,71 @@ tab). The engine analyses every position and shows:
 Reviews are saved into the game's PGN file as standard `[%eval]` comments and move annotations,
 so reopening a reviewed game is instant and other chess tools can read them.
 
-| Shortcut | Action |
-|---|---|
-| Ctrl+Z | Undo |
-| Ctrl+N | New game |
-| H | Hint |
-| F | Flip board |
-| Space | Bot: move now |
-| ← / → / Home / End | Review game history |
-| Esc | Deselect / cancel promotion |
+### Start-up options
 
-### Command-line options
-
-Pass options after `--`:
+`chess-rs --help` lists them all. For example:
 
 ```sh
-mise run play -- --depth 18 --color black
-mise run play -- --fen "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1"
-mise run play -- --threads 8 --hash 4096
-mise run watch                  # bot vs bot
-mise run help                   # all options
+chess-rs --depth 18 --color black
+chess-rs --fen "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1"
+chess-rs --mode bot-vs-bot
+chess-rs --elo                  # estimated Elo of every depth
+chess-rs --no-update-check      # don't check for a newer version
+chess-rs --version
 ```
 
-## Position cache (persists across games)
 
-Separately from saved games, every position the bot finishes searching is remembered in `cache/positions.bin`, along with the deep
-entries of its transposition table. On the next game, or the next time you launch the app:
-
-- if the bot reaches a position it has already searched at least as deeply, it replies **instantly**
-  (the engine panel shows `Source: position cache (instant)`);
-- otherwise its search starts with the cached deep results already loaded.
-
-Openings repeat a lot, so the bot gets faster the more you play. The cache:
-
-- is saved at the end of each game, on exit, and via **Save now**;
-- is written atomically, so a crash can't corrupt it;
-- is versioned and checksummed: an incompatible or damaged file is ignored and rebuilt.
-
-`mise run cache:clear` deletes it.
-
-## Tasks
-
-| Task | What it does |
-|---|---|
-| `mise run play` | Launch the game (GUI) |
-| `mise run watch` | Bot vs bot |
-| `mise run online -- host` / `mise run online -- join <CODE>` | Play online from the terminal |
-| `mise run elo` | Estimated Elo of every depth |
-| `mise run elo:calibrate -- --stockfish <PATH>` | Re-measure Elo per depth against Stockfish (about an hour on 16 cores) |
-| `mise run test` | Full test suite: engine, published suites, headless GUI end-to-end |
-| `mise run test:engine` | Engine tests only |
-| `mise run test:gui` | GUI tests; screenshots land in `target/tmp/ui-screenshots/` |
-| `mise run test:deep` | Deep perft validation (tens of billions of nodes) |
-| `mise run test:online` | A full game between two players over the real internet (needs network access) |
-| `mise run ci` | Format check + clippy (warnings are errors) + tests |
-| `mise run review -- game.pgn` | Review PGN games in the terminal (see [Command-line tool](#command-line-tool-chess-cli)) |
-| `mise run cli -- help` | Any `chess-cli` command; `help` prints the full reference |
-| `mise run perft -- 6` | Count legal move-tree leaves (`--fen`, `--divide`) |
-| `mise run bench -- --depth 14` | Search speed benchmark (`--threads N`) |
-| `mise run analyze -- --fen "<FEN>" --depth 20` | Analyse a position in the terminal |
-| `mise run lint` / `mise run fmt` | Clippy / rustfmt |
-| `mise run games:generate` | Bot-vs-bot games into your library (`--games N --depth D`) |
-| `mise run games:list` / `mise run games:clear` | List / delete saved games |
-| `mise run cache:clear` | Delete the position cache |
-
-## How it works
-
-Two crates in one Cargo workspace:
-
-- **`crates/engine`** (`chess-engine`): the engine itself, with zero dependencies.
-- **`crates/gui`** (`chess-rs`): the desktop app, built on [egui/eframe](https://github.com/emilk/egui),
-  with online play over [iroh](https://www.iroh.computer) (`src/online.rs`).
-
-### Engine
-
-- **Board**: bitboards plus a mailbox. `Position` is a ~160-byte `Copy` struct, and moves are applied
-  copy-make, so there is no unmake bookkeeping to get wrong. The Zobrist hash and piece-square scores
-  are updated incrementally.
-- **Move generation**: fully legal (pin and check masks), so there is no make/test/unmake.
-  - Sliding pieces use magic bitboards. `build.rs` finds the magic numbers and emits every attack
-    table as a `static`, so there is no start-up initialisation.
-  - Quiescence search uses a const-generic `NOISY` variant of the generator, which compiles the
-    quiet-move code out entirely.
-- **Search**: alpha-beta minimax (negamax with principal variation search).
-  - Iterative deepening with aspiration windows and check extensions.
-  - Transposition table cutoffs.
-  - Null-move pruning, guarded against zugzwang.
-  - Reverse futility, futility and late-move pruning, all disabled near mate scores and in sparse endgames.
-  - Late move reductions.
-  - Move ordering by MVV-LVA plus SEE, killer moves and history heuristic.
-  - Quiescence search with SEE and delta pruning.
-- **Parallelism**: Lazy SMP over `std::thread::scope`, sharing a lock-free transposition table.
-  - Each slot is two `AtomicU64`s using Hyatt's XOR trick, so threads never lock.
-  - The table is allocated with `alloc_zeroed`, so even multi-GB tables appear instantly.
-- **Evaluation**: tapered PeSTO piece-square tables, plus pawn structure, mobility, rook files,
-  bishop pair and mop-up.
-- **Endgame knowledge**:
-  - An exact **KPK bitbase**: king + pawn vs king, computed at compile time by retrograde analysis
-    over 196,608 positions.
-  - Wrong-bishop and rook-pawn fortress detection.
-  - Draw scaling for material that can't force a win.
-- **Rules**: checkmate, stalemate, threefold repetition, the fifty-move rule, insufficient material,
-  en passant (including the horizontal-pin edge case), castling rights, and under-promotion.
-
-### GUI
-
-- The engine runs on its own thread. The UI sends search jobs over a channel, and each job carries
-  its own cancellation flag, so the window never blocks.
-- Online play runs on a networking thread of its own. The two apps exchange one line of text per
-  event (`MOVE 4 g1f3`, `RESIGN`, `DRAW?`, …), and each app checks every incoming move against
-  its own board, so a buggy or modified opponent can't put an illegal move on your board.
-- Pieces are original vector art (SVG), rasterised by resvg at the exact display size.
-
-### Performance (16-thread desktop)
-
-| Metric | Result |
-|---|---|
-| Perft, start position, depth 7 (3.2 billion leaves) | ~1 s (parallel, bulk-counted) |
-| Search, single thread | ~3 M nodes/s |
-| Search, 16 threads (Lazy SMP) | ~36–50 M nodes/s |
-| Benchmark, 8 positions at depth 14 | 3.5 s on 1 thread, 0.8 s on 16 threads |
-
-The release build uses fat LTO, `codegen-units = 1`, `panic = "abort"` and `target-cpu=native`
-(set in `.cargo/config.toml`).
-
-## Testing
-
-More than 100 tests run in about 10 seconds. Many of them use public reference data from the chess
-programming community; see `crates/engine/tests/data/SOURCES.md` for where each file comes from.
-
-| Suite | What it checks |
-|---|---|
-| Perft | Exact move counts for the 6 chessprogramming.org reference positions, Sedlak's edge cases (en passant discovered checks, castling through check, promotions out of check, …) and the 128-position standard EPD suite. `test:deep` goes to billions of nodes. |
-| Forced mates | Published mate-in-1, mate-in-2 and mate-in-3 suites. The engine must find the **exact** mate distance with a PV that really mates. A brute-force solver independently verifies the distances. |
-| Draws | The sunfish stalemate and draw suites (130 positions). 3 positions that need specialist endgame theory are tracked explicitly; the test fails if any other position stops drawing. |
-| Repetition | Trap positions where the engine must avoid (or seek) a repetition. |
-| Tactics | Regression gates on Win At Chess (257/300 at depth 9) and Bratko-Kopec. |
-| Soundness | Pruned search must agree with plain alpha-beta on forced mates. Each pruning technique can be switched off, and the engine must still work. |
-| Invariants | Incremental hash and evaluation equal a from-scratch recomputation; the evaluation is colour-symmetric; FEN and SAN round-trip; magic lookups match slow reference attacks. |
-| Opening book & strength | Every book line is legal and distinct, book moves follow the game and stop when it leaves the book, and Elo estimates never drop as depth rises. |
-| Rules | Fool's mate, stalemate, threefold repetition, fifty-move rule, insufficient material, draw by agreement, undo, PGN export. |
-| Online | Two players in one process over loopback with the real iroh transport: a game to checkmate, either side hosting, resign, draw offers, leaving, a third player turned away, a wrong code cancelled cleanly, and out-of-order or illegal moves rejected. Codes are case- and dash-insensitive and typos are explained. `test:online` plays the same game through the public internet. |
-| PGN | Reads real-world PGN (comments, variations, NAGs, `0-0`, custom FEN starts). Anderssen's *Immortal Game* and Morphy's *Opera Game* must parse and end in checkmate, and writing them back out must be byte-identical. |
-| Game Review | the win-% and accuracy formulas, every rating band, Forced/Great/Brilliant/Miss detection, the Opera Game review (Morphy's accuracy beats his opponent's), and reviews surviving a round trip through PGN. |
-| GUI end-to-end | The real app driven headlessly (egui_kittest): clicking, dragging, en passant, castling, promotion picker, checkmate, undo, hint, keyboard shortcuts, Move now, the live positions counter, cache reuse and persistence across restarts, games autosaved and updated on undo/resign,
-the Games tab (list, review, delete with confirmation), Game Review (rates fool's mate's `2.g4`
-as a blunder, accuracy cards, eval-graph clicks), reviewing pasted PGN, two apps playing each other online (hosting, joining by typed code, moves, draw offers, resigning, leaving, the saved PGN), move animations (clicked moves slide, dropped pieces don't, castling slides king and rook), Bot vs Bot opening variety, and every mode being a visible button. It also renders screenshots. |
-
-As a sanity check that the suite catches real bugs, these were injected one at a time; each one made
-between 3 and 14 tests fail:
-
-- no en passant
-- en passant ignores the horizontal pin
-- castling through an attacked square
-- queen-only promotions
-- a rook capture keeps the castling right
-- no repetition detection
-- mate scores ignore distance
-- pinned pieces move freely
 
 ## Command-line tool (`chess-cli`)
 
-Everything the engine can do is also available from the terminal, using standard chess formats
-(PGN for games, FEN for positions), so it works with games from chess.com or any other
-tool. Run it with `mise run cli -- <command> ...`. Shortcuts exist for the common commands
-(`mise run review -- ...`, `mise run analyze -- ...`, `mise run perft -- ...`, `mise run bench -- ...`),
-and `mise run cli -- help` prints the full reference.
+The window is for people; `chess-cli` is for scripts and AI agents. Everything the app does can be
+driven and checked from the terminal: playing moves, every rule of the game, the bot, hints, Game
+Review, analysis, opening names and the saved games. It uses standard chess formats (PGN for
+games, FEN for positions), so it works with games from any chess site. `chess-cli` comes with
+every download; run `chess-cli help` for the full reference.
 
-> File paths are relative to the project folder (where mise runs tasks); use absolute paths for
-> files elsewhere. After `mise run build` you can also call the binary directly from anywhere:
-> `/path/to/chess-rs/target/release/chess-cli review ~/Downloads/game.pgn`.
+Add `--json` to any command for machine-readable output: one JSON document on stdout. On failure
+it prints `{"error": "..."}` and exits with status 1.
+
+### Playing and the rules: `state`, `moves`, `bot`, `hint`
+
+A game is a starting position (`--fen`, or `--pgn` for a game file; default: the normal start)
+plus the moves played (`--moves "e4 e5 Nf3"`, in SAN or coordinates like `e2e4`).
+
+```sh
+chess-cli state --moves "e4 e5 Nf3 Nc6 Bb5 Nf6"     # position, whose turn, check, result, opening, legal moves
+chess-cli moves --moves "e4 d5" --json              # legal moves with details (capture, check, mate, castling, ...)
+chess-cli bot --moves "e4" --elo 1600               # the bot's reply, as in the app, and the game after it
+chess-cli hint --moves "e4 e5" --depth 8            # what the Hint button would suggest
+```
+
+`state` reports how the game stands, including every way it can end: checkmate, stalemate,
+threefold repetition, the fifty-move rule and insufficient material. An illegal move stops with
+an error naming it (`move 3 (Ke3): illegal move`). The bot's strength is `--depth` (1 to 40) or
+`--elo`, which picks the matching depth. With `--threads 1` the bot's answer is the same every time.
+
+### Saved games: `games`
+
+```sh
+chess-cli games list                 # every saved game, newest first, numbered
+chess-cli games show 1               # game 1 as PGN (--json adds its full state)
+chess-cli games delete 1 --yes       # delete it (--yes is required)
+```
+
+`--games-dir <DIR>` points at another folder; by default it is the app's own games folder.
+
+### Engine: `version`, `elo` and `uci`
+
+`chess-cli version` shows the version; with `--check` it also asks GitHub whether a newer one is
+out (`--json` gives `update_available`, `latest` and `url`). `chess-cli elo` lists the estimated rating of every bot depth. `chess-cli uci` speaks the
+Universal Chess Interface, the standard protocol between chess programs and engines, so any
+UCI-capable chess program can use the chess-rs engine (options: Hash, Threads).
+
+The examples below use the developer shortcuts (`mise run review -- ...` is `chess-cli review ...`,
+`mise run analyze -- ...` is `chess-cli search ...`, `mise run cli -- ...` is `chess-cli ...`).
+
+> With mise, file paths are relative to the project folder (where mise runs tasks); use
+> absolute paths for files elsewhere.
 
 ### `review`: Game Review for any PGN
 
@@ -304,7 +269,7 @@ mise run review -- my_game.pgn                      # every game in the file
 mise run review -- export.pgn --game 3              # just the 3rd game
 mise run review -- game.pgn --depth 18              # deeper (slower, more precise)
 mise run review -- game.pgn --format pgn > annotated.pgn
-mise run review -- games/*.pgn --depth 10          # every game you've played in chess-rs
+mise run review -- games/*.pgn --depth 10          # every game you've played (from the games folder)
 ```
 
 This gives the same review as the app: accuracy per player, a rating for every move, and the
@@ -313,6 +278,7 @@ better move (with the engine's line) for every inaccuracy, mistake, miss and blu
 
 ```
 Game 2/2: Paul Morphy vs Duke Karl / Count Isouard (1-0)  Paris FRA 1858.??.??
+Opening: C41 Philidor Defense
 Reviewed at depth 12, 33 plies
 
                      White   Black
@@ -347,7 +313,7 @@ Getting your games:
 
 - **chess.com**: open a game, then *Share*, *PGN*, *Download*.
 - **Other sites**: look for *Export* or *Download PGN* on a finished game.
-- **chess-rs**: every game is already in `games/`.
+- **chess-rs**: every game is already in your games folder.
 
 The report goes to stdout and progress to stderr, so `> report.txt` saves just the report.
 The command exits with code 1 (and a clear message) if a file can't be read or a move in the PGN is
@@ -388,3 +354,177 @@ mise run bench -- --depth 14 --threads 8
 `perft` counts every legal move sequence to a depth and compares against published numbers,
 which makes it the standard test of a move generator. `--divide` breaks the count down by first
 move, for tracking down a bug. `bench` measures search speed on 8 fixed positions.
+
+---
+
+## For developers
+
+### Build from source
+
+The only thing you need installed is **[mise](https://mise.jdx.dev)**. mise downloads
+the pinned Rust toolchain and runs every task for you.
+
+```sh
+git clone https://github.com/Abhishek-1804/chess-rs && cd chess-rs
+mise trust          # allow this project's mise.toml
+mise run setup      # first time only: installs Rust + builds (a few minutes)
+mise run play       # play!
+```
+
+When run through mise, the app keeps `games/` in the project folder
+(`mise.toml` sets `CHESS_RS_DATA_DIR`), so development data stays out of your user folders.
+
+Local builds are tuned for your own CPU (`target-cpu=native` in `.cargo/config.toml`), so
+`target/release/chess-rs` may not run on another computer. Share the release downloads instead.
+
+### Tasks
+
+| Task | What it does |
+|---|---|
+| `mise run play` | Launch the game |
+| `mise run watch` | Bot vs bot |
+| `mise run online -- host` / `mise run online -- join <CODE>` | Play online from the terminal |
+| `mise run elo` | Estimated Elo of every depth |
+| `mise run elo:calibrate -- --stockfish <PATH>` | Re-measure Elo per depth against Stockfish (about an hour on 16 cores) |
+| `mise run test` | Full test suite: engine, published suites, headless GUI end-to-end |
+| `mise run test:engine` | Engine tests only |
+| `mise run test:gui` | GUI tests; screenshots land in `target/tmp/ui-screenshots/` |
+| `mise run test:deep` | Deep perft validation (tens of billions of nodes) |
+| `mise run test:online` | A full game between two players over the real internet (needs network access) |
+| `mise run ci` | Format check + clippy (warnings are errors) + tests |
+| `mise run dist` | Build the portable download for this computer into `dist/` |
+| `mise run changelog` | Preview the release notes for the next release |
+| `mise run review -- game.pgn` | Review PGN games in the terminal |
+| `mise run cli -- help` | Any `chess-cli` command |
+| `mise run perft -- 6` | Count legal move-tree leaves (`--fen`, `--divide`) |
+| `mise run bench -- --depth 14` | Search speed benchmark (`--threads N`) |
+| `mise run analyze -- --fen "<FEN>" --depth 20` | Analyse a position in the terminal |
+| `mise run lint` / `mise run fmt` | Clippy / rustfmt |
+| `mise run games:generate` | Bot-vs-bot games into your library (`--games N --depth D`) |
+| `mise run games:list` / `mise run games:clear` | List / delete saved games |
+
+### Making a release
+
+GitHub Actions does the building ([`.github/workflows/`](.github/workflows)):
+
+- **CI** runs on every push and pull request: format check, clippy, the full test suite on Linux,
+  and a compile check on Windows and macOS.
+- **Release** builds Linux (x86-64, ARM64), Windows and a universal macOS app. Builds use a
+  portable CPU baseline (`x86-64-v2`) instead of `native`, about 7% slower but they run on any 64-bit PC.
+
+To ship a version:
+
+1. **Try the packages.** `mise run dist` builds the one for your computer. For all platforms,
+   run the *Release* workflow by hand (Actions → Release → Run workflow): it builds everything
+   and keeps the packages as downloadable workflow artifacts, without creating a release.
+2. **Check the notes.** `mise run changelog` shows what the release notes will say. They are made from
+   the commit messages since the previous tag (subject as heading, body as details).
+3. **Tag.** Set `version` in `Cargo.toml`, commit, then `git tag v<version>` and push the tag.
+   The workflow refuses a tag that doesn't match `Cargo.toml`.
+4. **Publish.** The workflow creates a **draft** release with the downloads and changelog attached.
+   Open it on GitHub, read it over, and click *Publish release*.
+
+### How it works
+
+Two crates in one Cargo workspace:
+
+- **`crates/engine`** (`chess-engine`): the engine itself, with zero dependencies. It also holds
+  the opening names (`data/openings.tsv`, public domain).
+- **`crates/gui`** (`chess-rs`): the desktop app, built on [egui/eframe](https://github.com/emilk/egui),
+  with online play over [iroh](https://www.iroh.computer) (`src/online.rs`). The command-line
+  tool lives here too (`src/bin/chess-cli/`), so it can reach everything the app can, such as
+  the saved games.
+
+#### Engine
+
+- **Board**: bitboards plus a mailbox. `Position` is a ~160-byte `Copy` struct, and moves are applied
+  copy-make, so there is no unmake bookkeeping to get wrong. The Zobrist hash and piece-square scores
+  are updated incrementally.
+- **Move generation**: fully legal (pin and check masks), so there is no make/test/unmake.
+  - Sliding pieces use magic bitboards. `build.rs` finds the magic numbers and emits every attack
+    table as a `static`, so there is no start-up initialisation.
+  - Quiescence search uses a const-generic `NOISY` variant of the generator, which compiles the
+    quiet-move code out entirely.
+- **Search**: alpha-beta minimax (negamax with principal variation search).
+  - Iterative deepening with aspiration windows and check extensions.
+  - Transposition table cutoffs.
+  - Null-move pruning, guarded against zugzwang.
+  - Reverse futility, futility and late-move pruning, all disabled near mate scores and in sparse endgames.
+  - Late move reductions.
+  - Move ordering by MVV-LVA plus SEE, killer moves and history heuristic.
+  - Quiescence search with SEE and delta pruning.
+- **Parallelism**: Lazy SMP over `std::thread::scope`, sharing a lock-free transposition table.
+  - Each slot is two `AtomicU64`s using Hyatt's XOR trick, so threads never lock.
+  - The table is allocated with `alloc_zeroed`, so even multi-GB tables appear instantly.
+- **Evaluation**: tapered PeSTO piece-square tables, plus pawn structure, mobility, rook files,
+  bishop pair and mop-up.
+- **Endgame knowledge**:
+  - An exact **KPK bitbase**: king + pawn vs king, computed at compile time by retrograde analysis
+    over 196,608 positions.
+  - Wrong-bishop and rook-pawn fortress detection.
+  - Draw scaling for material that can't force a win.
+- **Rules**: checkmate, stalemate, threefold repetition, the fifty-move rule, insufficient material,
+  en passant (including the horizontal-pin edge case), castling rights, and under-promotion.
+
+#### GUI
+
+- The engine runs on its own thread. The UI sends search jobs over a channel, and each job carries
+  its own cancellation flag, so the window never blocks.
+- Online play runs on a networking thread of its own. The two apps exchange one line of text per
+  event (`MOVE 4 g1f3`, `RESIGN`, `DRAW?`, …), and each app checks every incoming move against
+  its own board, so a buggy or modified opponent can't put an illegal move on your board.
+- Pieces are original vector art (SVG), rasterised by resvg at the exact display size.
+
+#### Performance (16-thread desktop)
+
+| Metric | Result |
+|---|---|
+| Perft, start position, depth 7 (3.2 billion leaves) | ~1 s (parallel, bulk-counted) |
+| Search, single thread | ~3 M nodes/s |
+| Search, 16 threads (Lazy SMP) | ~36–50 M nodes/s |
+| Benchmark, 8 positions at depth 14 | 3.5 s on 1 thread, 0.8 s on 16 threads |
+
+The release build uses fat LTO, `codegen-units = 1`, `panic = "abort"` and `target-cpu=native`
+(set in `.cargo/config.toml`).
+
+
+### Testing
+
+More than 100 tests run in about 10 seconds. Many of them use public reference data from the chess
+programming community; see `crates/engine/tests/data/SOURCES.md` for where each file comes from.
+
+| Suite | What it checks |
+|---|---|
+| Perft | Exact move counts for the 6 chessprogramming.org reference positions, Sedlak's edge cases (en passant discovered checks, castling through check, promotions out of check, …) and the 128-position standard EPD suite. `test:deep` goes to billions of nodes. |
+| Forced mates | Published mate-in-1, mate-in-2 and mate-in-3 suites. The engine must find the **exact** mate distance with a PV that really mates. A brute-force solver independently verifies the distances. |
+| Draws | The sunfish stalemate and draw suites (130 positions). 3 positions that need specialist endgame theory are tracked explicitly; the test fails if any other position stops drawing. |
+| Repetition | Trap positions where the engine must avoid (or seek) a repetition. |
+| Tactics | Regression gates on Win At Chess (257/300 at depth 9) and Bratko-Kopec. |
+| Soundness | Pruned search must agree with plain alpha-beta on forced mates. Each pruning technique can be switched off, and the engine must still work. |
+| Invariants | Incremental hash and evaluation equal a from-scratch recomputation; the evaluation is colour-symmetric; FEN and SAN round-trip; magic lookups match slow reference attacks. |
+| Opening book & strength | Every book line is legal and distinct, book moves follow the game and stop when it leaves the book, and Elo estimates never drop as depth rises. |
+| Rules | Fool's mate, stalemate, threefold repetition, fifty-move rule, insufficient material, draw by agreement, undo, PGN export. |
+| Online | Two players in one process over loopback with the real iroh transport: a game to checkmate, either side hosting, resign, draw offers, leaving, a third player turned away, a wrong code cancelled cleanly, and out-of-order or illegal moves rejected. Codes are case- and dash-insensitive and typos are explained. `test:online` plays the same game through the public internet. |
+| PGN | Reads real-world PGN (comments, variations, NAGs, `0-0`, custom FEN starts). Anderssen's *Immortal Game* and Morphy's *Opera Game* must parse and end in checkmate, and writing them back out must be byte-identical. |
+| Command line | Every `chess-cli` command run as a real process: each way a game ends, en passant, castling, promotion, check and mate flags, the bot and hints (same answer twice with one thread), Elo-to-depth, saved games (list, show, delete only with `--yes`), a scripted UCI session, valid JSON from every command, and clear errors with exit status 1. |
+| Openings | Every line in the opening list is legal, well-known openings get their names, transpositions are named, and the name stays after the game leaves the book. |
+| Game Review | the win-% and accuracy formulas, every rating band, Forced/Great/Brilliant/Miss detection, the Opera Game review (Morphy's accuracy beats his opponent's), and reviews surviving a round trip through PGN. |
+| GUI end-to-end | The real app driven headlessly (egui_kittest): clicking, dragging, en passant, castling, promotion picker, checkmate, undo, hint, keyboard shortcuts, Move now, the live positions counter, games autosaved and updated on undo/resign,
+the Games tab (list, review, delete with confirmation), Game Review (rates fool's mate's `2.g4`
+as a blunder, accuracy cards, eval-graph clicks), reviewing pasted PGN, two apps playing each other online (hosting, joining by typed code, moves, draw offers, resigning, leaving, the saved PGN), move animations (clicked moves slide, dropped pieces don't, castling slides king and rook), right-click arrows and circles (colours, toggling, clearing), opening names while playing and in Game Review, move sounds, the update notice (shown, Download opens the release page, hidden by ×), Bot vs Bot opening variety, and every mode being a visible button. It also renders screenshots. |
+
+As a sanity check that the suite catches real bugs, these were injected one at a time; each one made
+between 3 and 14 tests fail:
+
+- no en passant
+- en passant ignores the horizontal pin
+- castling through an attacked square
+- queen-only promotions
+- a rook capture keeps the castling right
+- no repetition detection
+- mate scores ignore distance
+- pinned pieces move freely
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

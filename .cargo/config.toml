@@ -1,3 +1,8 @@
-# Build for the host CPU so popcnt/tzcnt/BMI are used for bitboard ops.
+# Local builds target the CPU they are built on, so popcnt/tzcnt/BMI are used for
+# bitboard ops. A binary built this way may crash on another computer, so don't
+# hand out target/release/chess-rs: published downloads come from the release
+# workflow (.github/workflows/release.yml), which sets RUSTFLAGS to a portable
+# baseline (x86-64-v2 on Intel/AMD; about 7% slower than native here).
+# `mise run dist` builds the same portable package locally.
 [build]
 rustflags = ["-C", "target-cpu=native"]

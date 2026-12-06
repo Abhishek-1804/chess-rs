@@ -1,0 +1,54 @@
+# Checks every push and pull request: formatting, lint, the full test suite on Linux,
+# and that the app still compiles on Windows and macOS.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Format, lint, tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (version pinned in mise.toml)
+        run: |
+          v=$(sed -n 's/^rust = { version = "\([^"]*\)".*/\1/p' mise.toml)
+          rustup toolchain install "$v" --profile minimal --component rustfmt,clippy
+          rustup default "$v"
+      - name: Install build dependencies and a software GPU for the GUI tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libwayland-dev libasound2-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --release --workspace --locked
+
+  check:
+    name: Compiles on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (version pinned in mise.toml)
+        shell: bash
+        run: |
+          v=$(sed -n 's/^rust = { version = "\([^"]*\)".*/\1/p' mise.toml)
+          rustup toolchain install "$v" --profile minimal --component clippy
+          rustup default "$v"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
