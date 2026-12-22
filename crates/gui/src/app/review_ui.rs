@@ -361,6 +361,7 @@ impl ChessApp {
                 if ui.button(label).clicked() {
                     self.start_review();
                 }
+                ui.spacing_mut().slider_width = 110.0; // the row has to fit the panel
                 ui.add(egui::Slider::new(&mut self.review_depth, 1..=super::MAX_DEPTH).text("depth"));
             });
         }

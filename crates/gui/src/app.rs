@@ -1871,7 +1871,9 @@ impl ChessApp {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 4.5, dot);
-            ui.label(RichText::new(self.status_text()).size(16.0).strong().color(status_color));
+            // Wrapped: a long line would push the whole panel wider than its space.
+            let text = RichText::new(self.status_text()).size(16.0).strong().color(status_color);
+            ui.add(egui::Label::new(text).wrap());
         });
         if let Some(o) = self.opening() {
             ui.label(RichText::new(format!("{} · {}", o.eco, o.name)).size(13.0).color(INK))
