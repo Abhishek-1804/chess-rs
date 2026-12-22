@@ -185,7 +185,7 @@ impl ChessApp {
         }
         row.with_layout(Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.add_space(14.0);
+            ui.add_space(32.0);
             let line = |ui: &mut Ui, text: RichText| ui.add(egui::Label::new(text).truncate());
             line(ui, RichText::new(format!("{} vs {}", g.white, g.black)).size(16.5).strong().color(INK));
             let (how, colour) = if g.result == "*" {
@@ -205,7 +205,7 @@ impl ChessApp {
     }
 }
 
-const ROW_HEIGHT: f32 = 100.0;
+const ROW_HEIGHT: f32 = 136.0;
 
 /// What was clicked in a saved game's row.
 #[derive(Copy, Clone)]

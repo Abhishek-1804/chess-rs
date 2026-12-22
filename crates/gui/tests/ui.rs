@@ -540,7 +540,8 @@ fn review_a_pasted_pgn() {
     wait(&mut h, "analysis", |a| a.review.as_ref().is_some_and(|r| r.review.is_some()));
     let r = app(&h).review.as_ref().unwrap().review.clone().unwrap();
     assert_eq!(r.moves[5].class, chess_engine::analysis::MoveClass::Blunder, "3...Nf6??");
-    // Stop / re-analyse controls exist.
+    // Stop / re-analyse controls exist (deep enough to still be running when stopped).
+    app_mut(&mut h).review_depth = 30;
     click_button(&mut h, "Re-analyze");
     assert!(app(&h).review.as_ref().unwrap().is_running());
     click_button(&mut h, "Stop analysis");
@@ -1267,7 +1268,8 @@ fn a_long_hint_can_be_cut_short() {
 fn board_colours_are_drawn_and_kept() {
     use chess_rs::board::BoardTheme;
     let dir = temp_games_dir("themes");
-    let cfg = AppConfig { settings: Some(dir.join("settings.json")), ..cfg() };
+    // Online mode has the shortest side panel, so the options are in view.
+    let cfg = AppConfig { settings: Some(dir.join("settings.json")), mode: Mode::Online, ..cfg() };
     let mut h = harness_with(cfg.clone(), true);
     click_button(&mut h, "Board options");
     for _ in 0..20 {

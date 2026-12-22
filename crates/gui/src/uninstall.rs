@@ -301,6 +301,26 @@ mod tests {
     }
 
     #[test]
+    fn a_download_folder_is_planned_whole_on_every_system() {
+        let root = tmp("package");
+        let pkg = root.join("chess-rs-0.1.0-any");
+        for f in [program("chess-rs"), program("chess-cli"), "README.txt".into(), "mine.txt".into()] {
+            touch(&pkg.join(f));
+        }
+        let p = plan(&pkg.join(program("chess-cli")), &DataFiles::default(), false);
+        let pkg = pkg.canonicalize().unwrap();
+        for f in [program("chess-rs"), program("chess-cli"), "README.txt".into()] {
+            assert!(p.files.contains(&pkg.join(&f)), "{f} is missing in {p:?}");
+        }
+        assert!(!p.files.contains(&pkg.join("mine.txt")));
+        assert_eq!(p.running, pkg.join(program("chess-cli")), "Windows deletes this one after exit");
+        assert_eq!(p.dirs, [pkg]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // Linux program names have no .exe, so Windows wouldn't recognise these files.
+    #[cfg(not(windows))]
+    #[test]
     fn removes_an_installed_linux_copy_and_only_ours() {
         let root = tmp("linux");
         // The unpacked download, run from where it was unpacked.

@@ -513,7 +513,10 @@ fn review_move_list(ui: &mut Ui, st: &mut ReviewState) {
                     }
                     None => RichText::new(&sans[idx]),
                 };
-                if ui.selectable_label(st.ply == idx + 1, label).clicked() {
+                // The move shown is on the accent colour, where the rating colours don't read.
+                let shown = st.ply == idx + 1;
+                let label = if shown { label.color(INK) } else { label };
+                if ui.selectable_label(shown, label).clicked() {
                     st.ply = idx + 1;
                 }
             };
