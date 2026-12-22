@@ -1162,3 +1162,120 @@ fn home_screen_links_to_everything() {
     assert_eq!(app(&h).tab, Tab::Review);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------- continuing, reviewing and undoing safely
+
+#[test]
+fn an_unfinished_game_can_be_continued_after_restarting() {
+    use chess_rs::clock::TimeControl;
+    let dir = temp_games_dir("resume");
+    let lib = chess_rs::library::GameLibrary::new(&dir);
+    let base = AppConfig { games_dir: Some(dir.clone()), ..cfg() };
+    let tc = TimeControl::minutes(3, 2);
+    let mut h = harness(AppConfig { mode: Mode::HumanVsHuman, time_control: Some(Some(tc)), ..base.clone() });
+    play_san(&mut h, &["e4", "e5", "Nf3"]);
+    let date = lib.list()[0].date.clone();
+    drop(h);
+
+    // A new run offers it on Home.
+    let mut h = harness_with(AppConfig { start_tab: Tab::Home, ..base.clone() }, true);
+    h.render().unwrap().save(shots_dir().join("13-home-continue.png")).unwrap();
+    click_button(&mut h, "Continue your game");
+    assert_eq!((app(&h).tab, app(&h).mode), (Tab::Play, Mode::HumanVsHuman));
+    assert_eq!(app(&h).game.san_moves(), ["e4", "e5", "Nf3"]);
+    let c = app(&h).clock.clone().unwrap();
+    assert_eq!(c.control, tc);
+    let white = c.left(Color::White, Instant::now());
+    assert!(white > Duration::from_secs(170) && white <= Duration::from_secs(184), "{white:?}");
+    // It carries on in the same file.
+    play_san(&mut h, &["Nc6"]);
+    let games = lib.list();
+    assert_eq!((games.len(), games[0].plies, &games[0].date), (1, 4, &date));
+    assert!(games[0].unfinished);
+    drop(h);
+
+    // Playing Black against the bot, from the Games tab: same side and strength.
+    let mut h = harness(AppConfig { side: SidePick::Black, depth: 2, ..base.clone() });
+    wait(&mut h, "the bot's first move", |a| a.game.ply_count() == 1);
+    play_san(&mut h, &["a6"]);
+    wait(&mut h, "the bot's second move", |a| a.game.ply_count() == 3);
+    let moves = app(&h).game.san_moves().to_vec();
+    let path = app(&h).record.clone().unwrap();
+    drop(h);
+    let mut h = harness_with(base, true);
+    click_button(&mut h, "Games");
+    for _ in 0..3 {
+        h.step();
+    }
+    h.render().unwrap().save(shots_dir().join("14-games-unfinished.png")).unwrap();
+    assert_eq!(h.get_all_by_label("Continue").count(), 2);
+    let i = app(&h).games.iter().position(|g| g.path == path).unwrap();
+    app_mut(&mut h).resume_saved(i);
+    h.step();
+    assert_eq!((app(&h).human, app(&h).depth, app(&h).board.flipped), (Color::Black, 2, true));
+    assert_eq!(app(&h).game.san_moves(), moves);
+    // Finished games can't be continued.
+    app_mut(&mut h).resign();
+    assert!(!lib.list().iter().any(|g| g.path == path && g.unfinished));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_review_never_overwrites_moves_played_since() {
+    let dir = temp_games_dir("review-race");
+    let mut h = harness(AppConfig { mode: Mode::HumanVsHuman, games_dir: Some(dir.clone()), review_depth: 6, ..cfg() });
+    play_san(&mut h, &["e4", "e5"]);
+    app_mut(&mut h).review_current_game();
+    play_san(&mut h, &["Nf3"]);
+    wait(&mut h, "analysis", |a| a.review.as_ref().is_some_and(|r| r.review.is_some()));
+    let lib = chess_rs::library::GameLibrary::new(&dir);
+    assert_eq!(lib.list()[0].plies, 3, "the third move is still in the file");
+
+    // A game deleted while it is analysed stays deleted.
+    app_mut(&mut h).review_current_game();
+    app_mut(&mut h).refresh_games();
+    app_mut(&mut h).delete_saved(0);
+    wait(&mut h, "analysis", |a| a.review.as_ref().is_some_and(|r| r.review.is_some()));
+    assert!(lib.list().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undo_after_losing_on_time_gives_the_time_back() {
+    use chess_rs::clock::TimeControl;
+    let tiny = TimeControl::parse("0.02+0").unwrap(); // 1.2 seconds
+    let mut h = harness(AppConfig { mode: Mode::HumanVsHuman, time_control: Some(Some(tiny)), ..cfg() });
+    play_san(&mut h, &["d4", "d5"]);
+    wait(&mut h, "White's flag", |a| a.game.result().is_some());
+    app_mut(&mut h).undo();
+    h.step();
+    assert_eq!((app(&h).game.result(), app(&h).game.ply_count()), (None, 1));
+    assert_eq!(app(&h).clock.as_ref().unwrap().left(Color::White, Instant::now()), tiny.base);
+}
+
+#[test]
+fn a_long_hint_can_be_cut_short() {
+    let mut h = harness(AppConfig { depth: 40, ..cfg() });
+    click_button(&mut h, "Hint");
+    std::thread::sleep(Duration::from_millis(300));
+    click_button(&mut h, "Show hint");
+    wait(&mut h, "the hint", |a| a.hint.is_some());
+    assert_eq!(app(&h).game.ply_count(), 0);
+}
+
+#[test]
+fn board_colours_are_drawn_and_kept() {
+    use chess_rs::board::BoardTheme;
+    let dir = temp_games_dir("themes");
+    let cfg = AppConfig { settings: Some(dir.join("settings.json")), ..cfg() };
+    let mut h = harness_with(cfg.clone(), true);
+    click_button(&mut h, "Board options");
+    for _ in 0..20 {
+        h.step(); // the section slides open
+    }
+    click_button(&mut h, "Green");
+    assert_eq!(app(&h).board.theme, BoardTheme::Green);
+    h.render().unwrap().save(shots_dir().join("15-board-green.png")).unwrap();
+    assert_eq!(app(&harness(cfg)).board.theme, BoardTheme::Green);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -71,8 +71,9 @@ impl TimeControl {
     /// Read a PGN `TimeControl` tag (`180+2`).
     pub fn from_pgn(tag: &str) -> Option<Self> {
         let (base, inc) = tag.split_once('+').unwrap_or((tag, "0"));
-        let base: u64 = base.parse().ok().filter(|&b| b > 0)?;
-        Some(TimeControl { base: Duration::from_secs(base), increment: Duration::from_secs(inc.parse().ok()?) })
+        let base: u64 = base.parse().ok().filter(|&b| b > 0 && b <= MAX_MINUTES * 60)?;
+        let inc: u64 = inc.parse().ok().filter(|&i| i <= MAX_INCREMENT)?;
+        Some(TimeControl { base: Duration::from_secs(base), increment: Duration::from_secs(inc) })
     }
 
     /// Bullet, Blitz, Rapid or Classical, by the expected time each player
@@ -108,11 +109,28 @@ pub struct Clock {
     left: [Duration; 2],
     /// The clock that is running, and since when.
     running: Option<(Color, Instant)>,
+    /// The time both had when the game began (or was continued), and after each
+    /// move since, so taking a move back also gives the time back.
+    start: [Duration; 2],
+    after_move: Vec<[Duration; 2]>,
 }
 
 impl Clock {
     pub fn new(control: TimeControl) -> Self {
-        Clock { control, left: [control.base; 2], running: None }
+        Clock::resumed(control, [control.base; 2])
+    }
+
+    /// The clock of a saved game: `left` for White and Black.
+    pub fn resumed(control: TimeControl, left: [Duration; 2]) -> Self {
+        Clock { control, left, running: None, start: left, after_move: Vec::new() }
+    }
+
+    /// The last move was taken back: both clocks show what they did before it.
+    /// They are stopped; the caller starts the right one.
+    pub fn undo(&mut self) {
+        self.running = None;
+        self.after_move.pop();
+        self.left = self.after_move.last().copied().unwrap_or(self.start);
     }
 
     /// Time `c` has left at `now`.
@@ -149,6 +167,7 @@ impl Clock {
             self.stop(now);
             self.left[mover.idx()] += self.control.increment;
         }
+        self.after_move.push(self.left);
         self.left[mover.idx()]
     }
 
@@ -165,6 +184,19 @@ impl Clock {
     pub fn flagged(&self, now: Instant) -> Option<Color> {
         self.running.map(|(c, _)| c).filter(|&c| self.left(c, now).is_zero())
     }
+}
+
+/// Time left as the PGN clock tags write it: `0:04:59`.
+pub fn pgn_clock(left: Duration) -> String {
+    let secs = left.as_secs();
+    format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// Read a PGN clock tag (`0:04:59`).
+pub fn parse_pgn_clock(tag: &str) -> Option<Duration> {
+    let mut parts = tag.split(':').map(|p| p.parse::<u64>().ok().filter(|&n| n < 1000));
+    let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then(|| Duration::from_secs(h * 3600 + m * 60 + s))
 }
 
 /// `4:59`, `0:42`, and tenths in the last 20 seconds: `0:08.3`.
@@ -197,6 +229,7 @@ mod tests {
         assert_eq!(TimeControl::parse("0.5+0").unwrap().code(), "0.5+0");
         assert_eq!(TimeControl::from_pgn("600+5"), Some(TimeControl::minutes(10, 5)));
         assert_eq!(TimeControl::from_pgn("-"), None);
+        assert_eq!(TimeControl::from_pgn("18446744073709551615+5"), None);
         for bad in ["", "x", "0+2", "3+x", "3+61", "181"] {
             assert!(TimeControl::parse(bad).is_err(), "{bad}");
         }
@@ -236,5 +269,36 @@ mod tests {
         assert_eq!(format_clock(Duration::from_secs(299)), "4:59");
         assert_eq!(format_clock(Duration::from_millis(8_340)), "0:08.3");
         assert_eq!(format_clock(Duration::from_secs(5400)), "1:30:00");
+    }
+
+    #[test]
+    fn taking_moves_back_gives_the_time_back() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut c = Clock::new(TimeControl::minutes(1, 0));
+        c.moved(Color::White, at(0));
+        c.moved(Color::Black, at(0));
+        c.start(Color::White, at(0));
+        c.moved(Color::White, at(10));
+        c.start(Color::Black, at(10));
+        assert_eq!(c.flagged(at(70)), Some(Color::Black));
+        c.undo();
+        assert_eq!((c.running(), c.left(Color::White, at(70))), (None, Duration::from_secs(60)));
+        assert_eq!(c.left(Color::Black, at(70)), Duration::from_secs(60));
+        for _ in 0..5 {
+            c.undo(); // past the start: the starting time
+        }
+        assert_eq!(c.left(Color::Black, at(70)), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn clock_tags_round_trip() {
+        for s in [0, 59, 299, 3601] {
+            let d = Duration::from_secs(s);
+            assert_eq!(parse_pgn_clock(&pgn_clock(d)), Some(d));
+        }
+        for bad in ["", "1:2", "a:b:c", "1:2:3:4", "99999999999:0:0"] {
+            assert_eq!(parse_pgn_clock(bad), None, "{bad}");
+        }
     }
 }

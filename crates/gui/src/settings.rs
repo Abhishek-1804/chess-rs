@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::board::BoardTheme;
 use crate::clock::TimeControl;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +16,7 @@ pub struct Settings {
     pub show_legal: bool,
     pub animate: bool,
     pub sounds: bool,
+    pub board_theme: BoardTheme,
     /// `None`: no clock.
     pub time_control: Option<TimeControl>,
     /// The last custom time control, so the custom setting remembers it.
@@ -30,6 +32,7 @@ impl Default for Settings {
             show_legal: true,
             animate: true,
             sounds: true,
+            board_theme: BoardTheme::Wood,
             time_control: None,
             custom_time: TimeControl::minutes(20, 0),
         }
@@ -58,6 +61,9 @@ impl Settings {
         flag("show_legal_moves", &mut s.show_legal);
         flag("animate_moves", &mut s.animate);
         flag("sounds", &mut s.sounds);
+        if let Some(t) = v["board_theme"].as_str().and_then(BoardTheme::from_key) {
+            s.board_theme = t;
+        }
         s.time_control = v["time_control"].as_str().and_then(|t| TimeControl::parse(t).ok());
         if let Some(t) = v["custom_time_control"].as_str().and_then(|t| TimeControl::parse(t).ok()) {
             s.custom_time = t;
@@ -73,6 +79,7 @@ impl Settings {
             "show_legal_moves": self.show_legal,
             "animate_moves": self.animate,
             "sounds": self.sounds,
+            "board_theme": self.board_theme.key(),
             "time_control": self.time_control.map(|t| t.code()),
             "custom_time_control": self.custom_time.code(),
         })
@@ -83,7 +90,10 @@ impl Settings {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(&self.to_json()).unwrap_or_default();
-        std::fs::write(path, text + "\n")
+        // Through a temporary file, so a crash never leaves half a settings file.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text + "\n")?;
+        std::fs::rename(&tmp, path)
     }
 }
 
@@ -100,6 +110,7 @@ mod tests {
         let s = Settings {
             show_eval_bar: false,
             auto_queen: true,
+            board_theme: BoardTheme::Blue,
             time_control: Some(TimeControl::minutes(3, 2)),
             custom_time: TimeControl::minutes(7, 1),
             ..Settings::default()

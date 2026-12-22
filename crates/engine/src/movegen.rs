@@ -28,10 +28,12 @@ impl MoveList {
 
     #[inline(always)]
     pub fn push(&mut self, m: Move) {
-        debug_assert!(self.len < MAX_MOVES);
-        // SAFETY: no chess position has more than 218 legal moves.
-        unsafe { *self.moves.get_unchecked_mut(self.len) = m };
-        self.len += 1;
+        // No position from a game has more than 218 legal moves, but made-up ones can
+        // arrive (typed, in files, from an online opponent): never write past the end.
+        if let Some(slot) = self.moves.get_mut(self.len) {
+            *slot = m;
+            self.len += 1;
+        }
     }
 
     #[inline(always)]
@@ -299,5 +301,14 @@ mod tests {
                 pos = pos.make_move(all[(ply * 7 + 3) % all.len()]);
             }
         }
+    }
+
+    #[test]
+    fn a_full_move_list_stays_in_bounds() {
+        let mut list = MoveList::new();
+        for _ in 0..MAX_MOVES + 50 {
+            list.push(Move::NULL);
+        }
+        assert_eq!(list.len(), MAX_MOVES);
     }
 }

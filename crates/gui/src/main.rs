@@ -106,6 +106,12 @@ fn parse_args() -> Result<AppConfig, String> {
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
+    if cfg.threads > chess_rs::MAX_THREADS {
+        return Err(format!("threads can be at most {}", chess_rs::MAX_THREADS));
+    }
+    if cfg.hash_mb > chess_rs::MAX_HASH_MB {
+        return Err(format!("hash can be at most {} (MiB)", chess_rs::MAX_HASH_MB));
+    }
     if let Some(f) = &cfg.fen {
         chess_engine::Position::from_fen(f).map_err(|e| format!("invalid --fen: {e}"))?;
     }

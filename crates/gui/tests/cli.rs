@@ -484,3 +484,38 @@ fn uninstall_lists_first_and_deletes_with_yes() {
     assert!(data.join("games/notes.txt").exists(), "only chess-rs files go");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unreasonable_options_are_refused_not_crashes() {
+    for (args, msg) in [
+        (&["bot", "--hash", "99999999999999"][..], "--hash can be at most"),
+        (&["bot", "--threads", "200000"], "--threads can be at most"),
+        (&["bot", "--clock", "3+2", "--time-left", "1e300"], "at most 86400"),
+        (&["state", "--fen", "QQQQQQnk/Q4Q1n/Q5QQ/Q6Q/Q6Q/Q6Q/Q6Q/KQQQQQQQ w - - 0 1"], "more than 16 pieces"),
+    ] {
+        let v = json(args);
+        assert!(v["error"].as_str().unwrap().contains(msg), "{args:?}: {v}");
+    }
+    let o = cli_stdin(&["uci"], "setoption\nposition\ngo\nstop\nisready\nquit\n");
+    assert!(o.status.success() && stdout(&o).contains("readyok"), "{}", stderr(&o));
+}
+
+#[test]
+fn only_saved_games_can_be_deleted_and_old_files_open() {
+    let dir = tmp("not-a-game");
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = dir.to_str().unwrap();
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "mine").unwrap();
+    let v = json(&["games", "delete", notes.to_str().unwrap(), "--yes", "--games-dir", d]);
+    assert!(v["error"].as_str().unwrap().contains("not a saved game"), "{v}");
+    assert!(notes.exists());
+    // A byte-order mark and Latin-1 letters, as older chess programs write them.
+    let old = dir.join("old.pgn");
+    std::fs::write(&old, b"\xef\xbb\xbf[Mode \"Human vs Human\"]\n\n1. e4 e5 *\n").unwrap();
+    assert_eq!(json(&["state", "--pgn", old.to_str().unwrap()])["ply"], 2);
+    assert_eq!(json(&["games", "list", "--games-dir", d])["games"][0]["unfinished"], true);
+    std::fs::write(&old, b"[White \"Andr\xe9\"]\n\n1. e4 *\n").unwrap();
+    assert_eq!(json(&["games", "list", "--games-dir", d])["games"][0]["white"], "Andr\u{e9}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

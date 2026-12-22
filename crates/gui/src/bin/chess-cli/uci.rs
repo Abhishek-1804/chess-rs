@@ -11,8 +11,9 @@ use std::time::Duration;
 use chess_engine::search::mate_in;
 use chess_engine::{Color, Engine, Limits, Position, SearchInfo, parse_move};
 
+use chess_rs::MAX_THREADS;
+
 const MAX_HASH: usize = 4096;
-const MAX_THREADS: usize = 256;
 
 struct Uci {
     engine: Arc<Mutex<Engine>>,
@@ -78,7 +79,7 @@ impl Uci {
     fn set_option(&mut self, args: &[&str]) {
         // setoption name <Name...> value <Value>
         let at = args.iter().position(|&a| a == "value");
-        let name = args[1..at.unwrap_or(args.len())].join(" ").to_ascii_lowercase();
+        let name = args.get(1..at.unwrap_or(args.len())).unwrap_or_default().join(" ").to_ascii_lowercase();
         let value = at.and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<usize>().ok());
         match (name.as_str(), value) {
             ("hash", Some(v)) => {

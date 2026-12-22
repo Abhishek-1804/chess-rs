@@ -41,11 +41,11 @@ use std::time::{Duration, Instant};
 
 use chess_engine::{Color, Game, Move, parse_move};
 
-use crate::clock::TimeControl;
+use crate::clock::{MAX_INCREMENT, MAX_MINUTES, TimeControl};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
-use tokio::io::{AsyncBufReadExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::mpsc as tokio_mpsc;
 
 /// QUIC application protocol id. Bump the version on incompatible changes.
@@ -358,18 +358,20 @@ async fn host(
         Err(e) => return events.send(NetEvent::Failed(e)),
     };
     events.send(NetEvent::Waiting);
-    if matches!(network, Network::Public) {
-        // Warn (but keep waiting) if no relay is reachable: likely offline.
-        let online = ep.online();
-        tokio::pin!(online);
-        tokio::select! {
-            _ = &mut online => {}
-            _ = tokio::time::sleep(Duration::from_secs(15)) => events.send(NetEvent::NoInternet),
-        }
-    }
+    // Warn (but keep waiting) if no relay is reachable: likely offline. Checked while
+    // waiting, so cancelling or closing the app never has to sit it out.
+    let offline = async { tokio::time::timeout(Duration::from_secs(15), ep.online()).await.is_err() };
+    tokio::pin!(offline);
+    let mut checking = matches!(network, Network::Public);
     let colour = if opponent == Color::White { "w" } else { "b" };
     let session = loop {
         tokio::select! {
+            is_offline = &mut offline, if checking => {
+                checking = false;
+                if is_offline {
+                    events.send(NetEvent::NoInternet);
+                }
+            }
             incoming = ep.accept() => {
                 let Some(incoming) = incoming else {
                     events.send(NetEvent::Failed("network stopped".into()));
@@ -416,8 +418,8 @@ async fn greet_joiner(
     clock: Option<TimeControl>,
 ) -> Result<Session, String> {
     let (mut send, recv) = conn.accept_bi().await.map_err(|e| e.to_string())?;
-    let mut lines = BufReader::new(recv).lines();
-    let hello = read_line(&mut lines).await?.ok_or("closed")?;
+    let mut lines = LineReader::new(recv);
+    let hello = lines.next().await?.ok_or("closed")?;
     if hello != HELLO {
         let _ = send.write_all(b"ERR your chess-rs version is not compatible with the host's; update both\n").await;
         let _ = send.finish();
@@ -475,8 +477,8 @@ async fn join(network: Network, host_id: EndpointId, events: Events, mut cmds: C
     let start = async {
         let (mut send, recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
         send.write_all(format!("{HELLO}\n").as_bytes()).await.map_err(|e| e.to_string())?;
-        let mut lines = BufReader::new(recv).lines();
-        let line = read_line(&mut lines).await?.ok_or("the host closed the connection")?;
+        let mut lines = LineReader::new(recv);
+        let line = lines.next().await?.ok_or("the host closed the connection")?;
         match line.split_once(' ') {
             Some(("START", rest)) => {
                 let (colour, fen) = rest.split_once(' ').ok_or("bad START line")?;
@@ -506,14 +508,42 @@ async fn join(network: Network, host_id: EndpointId, events: Events, mut cmds: C
 struct Session {
     conn: Connection,
     send: SendStream,
-    lines: Lines<BufReader<RecvStream>>,
+    lines: LineReader<RecvStream>,
 }
 
-async fn read_line(lines: &mut Lines<BufReader<RecvStream>>) -> Result<Option<String>, String> {
-    match lines.next_line().await {
-        Ok(Some(l)) if l.len() > MAX_LINE => Err("line too long".into()),
-        Ok(l) => Ok(l.map(|l| l.trim_end().to_string())),
-        Err(e) => Err(e.to_string()),
+/// Reads the peer's lines, never holding more than [`MAX_LINE`] bytes of one (plus
+/// a read buffer), whatever the peer sends.
+struct LineReader<R> {
+    inner: BufReader<R>,
+    line: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> LineReader<R> {
+    fn new(inner: R) -> Self {
+        LineReader { inner: BufReader::new(inner), line: Vec::new() }
+    }
+
+    /// The next line, or `None` at the end. Safe to cancel (in `select!`): what
+    /// was read so far is kept for the next call.
+    async fn next(&mut self) -> Result<Option<String>, String> {
+        loop {
+            let chunk = self.inner.fill_buf().await.map_err(|e| e.to_string())?;
+            let at_end = chunk.is_empty();
+            let newline = chunk.iter().position(|&b| b == b'\n');
+            let used = newline.map_or(chunk.len(), |i| i + 1);
+            self.line.extend_from_slice(&chunk[..newline.unwrap_or(chunk.len())]);
+            self.inner.consume(used);
+            if self.line.len() > MAX_LINE {
+                return Err("line too long".into());
+            }
+            if at_end && self.line.is_empty() {
+                return Ok(None);
+            }
+            if at_end || newline.is_some() {
+                let line = String::from_utf8(std::mem::take(&mut self.line)).map_err(|_| "not text")?;
+                return Ok(Some(line.trim_end().to_string()));
+            }
+        }
     }
 }
 
@@ -521,7 +551,7 @@ async fn read_line(lines: &mut Lines<BufReader<RecvStream>>) -> Result<Option<St
 async fn play(mut s: Session, events: &Events, cmds: &mut Cmds) {
     loop {
         tokio::select! {
-            line = read_line(&mut s.lines) => {
+            line = s.lines.next() => {
                 let event = match line {
                     Ok(Some(l)) => match parse_line(&l) {
                         Some(e) => e,
@@ -579,7 +609,8 @@ fn parse_line(line: &str) -> Option<NetEvent> {
         "CLOCK" => {
             let base: u64 = parts.next()?.parse().ok()?;
             let inc: u64 = parts.next()?.parse().ok()?;
-            if base == 0 {
+            // Only clocks the app itself can set.
+            if base == 0 || base > MAX_MINUTES * 60_000 || inc > MAX_INCREMENT * 1000 {
                 return None;
             }
             NetEvent::Clock(TimeControl { base: Duration::from_millis(base), increment: Duration::from_millis(inc) })
@@ -638,11 +669,27 @@ mod tests {
         );
         assert_eq!(parse_line("CLOCK 180000 2000"), Some(NetEvent::Clock(TimeControl::minutes(3, 2))));
         assert_eq!(parse_line("CLOCK 0 2000"), None);
+        assert_eq!(parse_line("CLOCK 18446744073709551615 2000"), None);
         assert_eq!(parse_line("FLAG"), Some(NetEvent::Flagged));
         assert_eq!(parse_line("DRAW?"), Some(NetEvent::DrawOffered));
         assert_eq!(parse_line("BYE"), Some(NetEvent::Left));
         assert_eq!(parse_line("MOVE x e2e4"), None);
         assert_eq!(parse_line("FUTURE-THING 1"), None);
+    }
+
+    #[test]
+    fn lines_are_read_whole_and_never_grow_without_limit() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let mut r = LineReader::new(&b"HELLO\r\n\nMOVE 0 e2e4\nBYE"[..]);
+            for want in ["HELLO", "", "MOVE 0 e2e4", "BYE"] {
+                assert_eq!(r.next().await, Ok(Some(want.to_string())));
+            }
+            assert_eq!(r.next().await, Ok(None));
+            // An endless line is refused instead of filling the memory.
+            let mut r = LineReader::new(tokio::io::repeat(b'a'));
+            assert_eq!(r.next().await, Err("line too long".to_string()));
+        });
     }
 
     #[test]

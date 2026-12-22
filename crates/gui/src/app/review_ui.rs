@@ -13,6 +13,7 @@ use egui::{Align2, Color32, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
 use super::{ChessApp, Tab, format_score};
 use crate::board::{self, BoardView};
 use crate::review_worker::ReviewEvent;
+use crate::theme::{self, ACCENT, ACCENT_DIM, INK, MUTED};
 
 /// Rating colours (each is always shown together with its symbol and label).
 pub fn class_color(c: MoveClass) -> Color32 {
@@ -100,17 +101,20 @@ impl ChessApp {
 
     /// Review the game currently being played.
     pub fn review_current_game(&mut self) {
-        self.autosave();
+        // Reuse the stored review if this exact game was already analysed.
         let pgn = self.current_pgn();
-        let path = self.record.clone();
-        // Reuse a stored review if this exact game was already analysed.
-        let stored = path.as_ref().and_then(|p| self.library.as_ref()?.load(p).ok());
-        match stored {
-            Some(saved) if saved.moves == pgn.moves && analysis::review_from_pgn(&saved).is_some() => {
-                self.open_review(saved, path, false)
-            }
-            _ => self.open_review(pgn, path, true),
+        if let (Some(lib), Some(path)) = (&self.library, &self.record)
+            && let Ok(saved) = lib.load(path)
+            && saved.moves == pgn.moves
+            && saved.result == pgn.result
+            && analysis::review_from_pgn(&saved).is_some()
+        {
+            let path = path.clone();
+            return self.open_review(saved, Some(path), false);
         }
+        self.autosave();
+        let path = self.record.clone();
+        self.open_review(pgn, path, true);
     }
 
     pub fn start_review(&mut self) {
@@ -152,8 +156,17 @@ impl ChessApp {
                     if let Some(r) = review {
                         analysis::annotate(&mut st.pgn, &r);
                         st.review = Some(r);
-                        if let (Some(lib), Some(path)) = (&self.library, &st.path) {
-                            if let Err(e) = lib.save(path, &st.pgn) {
+                        // The game may have gone on (or been deleted) meanwhile: the review
+                        // only goes into the file if that still holds the same moves.
+                        if let (Some(lib), Some(path)) = (&self.library, &st.path)
+                            && let Ok(mut saved) = lib.load(path)
+                            && saved.start == st.pgn.start
+                            && saved.moves == st.pgn.moves
+                        {
+                            if let Some(r) = &st.review {
+                                analysis::annotate(&mut saved, r);
+                            }
+                            if let Err(e) = lib.save(path, &saved) {
                                 self.message = Some(format!("Could not save review: {e}"));
                             }
                             self.games_dirty = true;
@@ -256,18 +269,19 @@ impl ChessApp {
                     .inner;
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(((avail.x - 260.0) / 2.0).max(0.0));
-                    if ui.button("«").on_hover_text("Start (Home)").clicked() {
+                    ui.add_space(((avail.x - 330.0) / 2.0).max(0.0));
+                    let nav = |t: &str| egui::Button::new(RichText::new(t).size(17.0)).min_size(vec2(52.0, 30.0));
+                    if ui.add(nav("«")).on_hover_text("Start (Home)").clicked() {
                         st.ply = 0;
                     }
-                    if ui.button("‹").on_hover_text("Previous (Left arrow)").clicked() {
+                    if ui.add(nav("‹")).on_hover_text("Previous (Left arrow)").clicked() {
                         st.ply = st.ply.saturating_sub(1);
                     }
-                    ui.label(RichText::new(format!("ply {ply}/{n}")).monospace());
-                    if ui.button("›").on_hover_text("Next (Right arrow)").clicked() {
+                    ui.label(RichText::new(format!("{ply:>3} / {n}")).monospace());
+                    if ui.add(nav("›")).on_hover_text("Next (Right arrow)").clicked() {
                         st.ply = (st.ply + 1).min(n);
                     }
-                    if ui.button("»").on_hover_text("End (End)").clicked() {
+                    if ui.add(nav("»")).on_hover_text("End (End)").clicked() {
                         st.ply = n;
                     }
                 });
@@ -286,101 +300,108 @@ impl ChessApp {
     }
 
     pub(super) fn review_side_panel(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Game Review").size(22.0).strong());
-        let Some(st) = self.review.as_ref() else {
-            ui.label(RichText::new("No game selected.").weak());
-            if ui.add_enabled(self.game.ply_count() > 0, egui::Button::new("Review current game")).clicked() {
-                self.review_current_game();
-            }
+        if self.review.is_none() {
+            theme::card(ui, |ui| {
+                ui.label(RichText::new("No game to review yet").size(18.0).strong().color(INK));
+                ui.label(
+                    RichText::new("Pick one in the Games tab, paste a PGN there, or review the game you're playing.")
+                        .color(MUTED),
+                );
+                if ui.add_enabled(self.game.ply_count() > 0, egui::Button::new("Review current game")).clicked() {
+                    self.review_current_game();
+                }
+            });
             return;
-        };
-        let white = st.pgn.tag("White").unwrap_or("White").to_string();
-        let black = st.pgn.tag("Black").unwrap_or("Black").to_string();
-        let term = st.pgn.tag("Termination").unwrap_or("").to_string();
-        ui.label(format!("{white} vs {black}"));
-        ui.label(RichText::new(format!("{} {term}", st.pgn.result)).weak());
-        if let Some(o) = st.opening() {
-            ui.label(RichText::new(format!("{} · {}", o.eco, o.name)).strong());
         }
-        ui.separator();
+        // The game, and running the analysis.
+        theme::card(ui, |ui| self.review_header(ui));
+        let Some(st) = self.review.as_mut() else { return };
+        if let Some(r) = &st.review {
+            accuracy_tiles(ui, r);
+        }
+        // What you step through comes first; the totals are below.
+        move_card(ui, st);
+        theme::card(ui, |ui| {
+            theme::title(ui, "Moves");
+            review_move_list(ui, st);
+        });
+        if let Some(r) = &st.review {
+            theme::card(ui, |ui| rating_counts(ui, r));
+        }
+        if ui.button("Copy annotated PGN").clicked() {
+            ui.ctx().copy_text(st.pgn.to_pgn());
+            self.message = Some("Annotated PGN copied".into());
+        }
+        if let Some(p) = &st.path {
+            ui.label(RichText::new(p.display().to_string()).small().color(MUTED));
+        }
+    }
 
-        // ---- run / progress ----
-        let running = st.is_running();
+    /// Who played, the result, and the Analyze controls or progress.
+    fn review_header(&mut self, ui: &mut Ui) {
+        let Some(st) = self.review.as_ref() else { return };
+        let tag = |k: &str, or: &str| st.pgn.tag(k).unwrap_or(or).to_string();
+        let names = format!("{} vs {}", tag("White", "White"), tag("Black", "Black"));
+        ui.label(RichText::new(names).size(18.0).strong().color(INK));
+        ui.label(RichText::new(format!("{} {}", st.pgn.result, tag("Termination", ""))).color(MUTED));
+        if let Some(o) = st.opening() {
+            ui.label(RichText::new(format!("{} · {}", o.eco, o.name)).size(13.5).color(INK));
+        }
+        ui.add_space(4.0);
         let (done, total) = st.progress;
-        let has_review = st.review.is_some();
-        if running {
+        if st.is_running() {
             let frac = done as f32 / total.max(1) as f32;
-            ui.add(egui::ProgressBar::new(frac).text(format!("Analyzing… {done}/{total} positions")));
+            ui.add(egui::ProgressBar::new(frac).fill(ACCENT_DIM).text(format!("Analyzing… {done}/{total} positions")));
             if ui.button("Stop analysis").clicked() {
                 self.stop_review();
             }
         } else {
+            let label = if st.review.is_some() { "Re-analyze" } else { "Analyze" };
             ui.horizontal(|ui| {
-                let label = if has_review { "Re-analyze" } else { "Analyze" };
                 if ui.button(label).clicked() {
                     self.start_review();
                 }
                 ui.add(egui::Slider::new(&mut self.review_depth, 1..=super::MAX_DEPTH).text("depth"));
             });
         }
-        let Some(st) = self.review.as_mut() else { return };
-        ui.checkbox(&mut st.show_best, "Show engine's best move (blue arrow)");
-        ui.separator();
-
-        // ---- accuracy + classification counts ----
-        if let Some(r) = &st.review {
-            ui.horizontal(|ui| {
-                for (c, name) in [(Color::White, &white), (Color::Black, &black)] {
-                    egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
-                        ui.set_min_width(150.0);
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(format!("{:.1}", r.accuracy[c.idx()])).size(30.0).strong());
-                            ui.label(RichText::new(format!("{} accuracy", c.name())).weak());
-                            ui.label(RichText::new(name).small());
-                        });
-                    });
-                }
-            });
-            egui::Grid::new("class_counts").num_columns(3).spacing([18.0, 3.0]).show(ui, |ui| {
-                ui.label("");
-                ui.label(RichText::new("White").weak());
-                ui.label(RichText::new("Black").weak());
-                ui.end_row();
-                for class in MoveClass::ALL {
-                    class_chip(ui, class, true);
-                    ui.monospace(r.count(Color::White, class).to_string());
-                    ui.monospace(r.count(Color::Black, class).to_string());
-                    ui.end_row();
-                }
-            });
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Accuracy follows a published win-% model; ratings use the usual bands.")
-                        .small()
-                        .weak(),
-                )
-                .wrap(),
-            );
-            ui.separator();
-        }
-
-        // ---- current move explanation ----
-        move_card(ui, st);
-        ui.separator();
-
-        // ---- move list ----
-        ui.label(RichText::new("Moves").strong());
-        review_move_list(ui, st);
-        ui.separator();
-        if ui.button("Copy annotated PGN").clicked() {
-            ui.ctx().copy_text(st.pgn.to_pgn());
-            self.message = Some("Annotated PGN copied".into());
-        }
-        if let Some(p) = &st.path {
-            ui.label(RichText::new(p.display().to_string()).small().weak());
+        if let Some(st) = self.review.as_mut() {
+            ui.checkbox(&mut st.show_best, "Show engine's best move (blue arrow)");
         }
     }
+}
+
+/// Both players' accuracy, side by side.
+fn accuracy_tiles(ui: &mut Ui, r: &GameReview) {
+    ui.columns(2, |cols| {
+        for (ui, c) in cols.iter_mut().zip([Color::White, Color::Black]) {
+            theme::card(ui, |ui| {
+                theme::title(ui, &format!("{} accuracy", c.name()));
+                ui.label(RichText::new(format!("{:.1}", r.accuracy[c.idx()])).size(30.0).strong().color(INK));
+            });
+        }
+    });
+}
+
+/// How many moves of each rating each side played (ratings nobody got are left out).
+fn rating_counts(ui: &mut Ui, r: &GameReview) {
+    egui::Grid::new("class_counts").num_columns(3).spacing([26.0, 4.0]).show(ui, |ui| {
+        ui.label(RichText::new("Ratings").size(13.5).strong().color(MUTED));
+        ui.label(RichText::new("White").color(MUTED));
+        ui.label(RichText::new("Black").color(MUTED));
+        ui.end_row();
+        for class in MoveClass::ALL {
+            let (white, black) = (r.count(Color::White, class), r.count(Color::Black, class));
+            if white + black > 0 {
+                class_chip(ui, class, true);
+                ui.monospace(white.to_string());
+                ui.monospace(black.to_string());
+                ui.end_row();
+            }
+        }
+    });
+    ui.label(
+        RichText::new("Accuracy follows a published win-% model; ratings use the usual bands.").small().color(MUTED),
+    );
 }
 
 /// A coloured symbol + label for a rating (never colour alone).
@@ -409,8 +430,7 @@ fn move_number_prefix(game: &Game, ply_index: usize) -> String {
 
 fn move_card(ui: &mut Ui, st: &ReviewState) {
     let ply = st.ply;
-    egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
-        ui.set_min_width(ui.available_width() - 4.0);
+    theme::card(ui, |ui| {
         if ply == 0 {
             ui.label(RichText::new("Starting position").strong());
             if let Some(s) = st.score_at(0) {
@@ -525,9 +545,9 @@ fn eval_graph(ui: &mut Ui, rect: egui::Rect, st: &ReviewState) -> Option<usize> 
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
     let p = ui.painter_at(rect);
     let n = st.plies();
-    let dark = Color32::from_gray(48);
-    let light = Color32::from_gray(225);
-    p.rect_filled(rect, 4.0, dark);
+    let dark = Color32::from_rgb(0x3a, 0x37, 0x33);
+    let light = Color32::from_rgb(0xef, 0xe9, 0xdf);
+    p.rect_filled(rect, 6.0, dark);
     let x_of = |i: usize| rect.left() + rect.width() * (i as f32 / n.max(1) as f32);
     let y_of = |win: f64| rect.bottom() - rect.height() * (win as f32 / 100.0);
 
@@ -569,7 +589,7 @@ fn eval_graph(ui: &mut Ui, rect: egui::Rect, st: &ReviewState) -> Option<usize> 
     }
     // Current position cursor.
     let cx = x_of(st.ply);
-    p.line_segment([pos2(cx, rect.top()), pos2(cx, rect.bottom())], Stroke::new(2.0, Color32::from_rgb(40, 120, 210)));
+    p.line_segment([pos2(cx, rect.top()), pos2(cx, rect.bottom())], Stroke::new(2.0, ACCENT));
 
     // Hover crosshair + tooltip.
     let to_ply = |x: f32| (((x - rect.left()) / rect.width()) * n as f32).round().clamp(0.0, n as f32) as usize;

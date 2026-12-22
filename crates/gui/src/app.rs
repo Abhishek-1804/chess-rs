@@ -23,7 +23,7 @@ use egui::{Align, Color32, Key, Layout, Margin, RichText, Sense, Ui, vec2};
 
 pub use home_ui::HomeLink;
 
-use crate::board::{self, BoardState, BoardView, PROMOTION_CHOICES};
+use crate::board::{self, BoardState, BoardTheme, BoardView, PROMOTION_CHOICES};
 use crate::clock::{self, Clock, TimeControl};
 use crate::library::{GameLibrary, SavedGame};
 use crate::online::{NetCmd, Network, OnlineHandle};
@@ -57,6 +57,11 @@ impl Mode {
             Mode::HumanVsHuman => "Human vs Human",
             Mode::Online => "Online",
         }
+    }
+
+    /// The mode a saved game's `Mode` tag names.
+    pub fn from_label(label: &str) -> Option<Mode> {
+        Mode::ALL.into_iter().find(|m| m.label() == label)
     }
 
     /// Parse a `--mode` value.
@@ -438,6 +443,7 @@ impl ChessApp {
             uninstall: None,
         };
         app.board.animate = app.saved_settings.animate;
+        app.board.theme = app.saved_settings.board_theme;
         app.new_game();
         if let Some(fen) = cfg.fen
             && let Err(e) = app.load_fen(&fen)
@@ -838,6 +844,17 @@ impl ChessApp {
         }
     }
 
+    /// Undo one move, giving the time it took back too.
+    fn take_back(&mut self) -> bool {
+        if self.game.undo().is_none() {
+            return false;
+        }
+        if let Some(c) = &mut self.clock {
+            c.undo();
+        }
+        true
+    }
+
     pub fn undo(&mut self) {
         if self.mode == Mode::Online {
             return; // no take-backs against a real opponent
@@ -850,18 +867,18 @@ impl ChessApp {
         match self.mode {
             Mode::HumanVsBot => {
                 // Take back until it's the human's turn again (at least one ply).
-                if self.game.undo().is_some() {
+                if self.take_back() {
                     while self.game.side_to_move() != self.human && self.game.ply_count() > 0 {
-                        self.game.undo();
+                        self.take_back();
                     }
                 }
             }
             Mode::BotVsBot => {
                 self.paused = true;
-                self.game.undo();
+                self.take_back();
             }
             Mode::HumanVsHuman | Mode::Online => {
-                self.game.undo();
+                self.take_back();
             }
         }
         self.sync_clock();
@@ -963,7 +980,15 @@ impl ChessApp {
         pgn.set_tag("PlyCount", self.game.ply_count().to_string());
         match self.game.result() {
             Some(r) => pgn.set_tag("Termination", r.describe()),
-            None => pgn.set_tag("Termination", "unfinished"),
+            None => {
+                pgn.set_tag("Termination", "unfinished");
+                // So the game can be continued with the time each side had.
+                if let Some(c) = &self.clock {
+                    let now = Instant::now();
+                    pgn.set_tag("WhiteClock", clock::pgn_clock(c.left(Color::White, now)));
+                    pgn.set_tag("BlackClock", clock::pgn_clock(c.left(Color::Black, now)));
+                }
+            }
         }
         pgn
     }
@@ -1063,7 +1088,7 @@ impl ChessApp {
             self.promotion = None;
             self.premove = None;
         }
-        if now && self.is_thinking() {
+        if now && self.job.is_some() {
             self.move_now();
         }
     }
@@ -1232,12 +1257,16 @@ impl ChessApp {
     fn player_bar(&self, ui: &mut Ui, c: Color, pos: &Position, width: f32, live: bool) {
         const KINDS: [PieceType; 5] =
             [PieceType::Pawn, PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen];
-        const START: [u32; 5] = [8, 2, 2, 2, 1];
         const VALUE: [i32; 5] = [1, 3, 3, 5, 9];
         let count = |col: Color, i: usize| pos.pieces(col, KINDS[i]).count_ones();
         let lead: i32 = (0..5).map(|i| VALUE[i] * (count(c, i) as i32 - count(c.flip(), i) as i32)).sum();
         let (name, sub) = self.player_label(c);
-        let to_move = live && pos.side_to_move() == c && self.game.result().is_none();
+        // Captured: what this game started with, less what is left.
+        let start = |i: usize| self.game.start_position().pieces(c.flip(), KINDS[i]).count_ones();
+        let to_move = live
+            && pos.side_to_move() == c
+            && self.game.result().is_none()
+            && (self.mode != Mode::Online || self.online_state == OnlineState::Playing);
         ui.allocate_ui_with_layout(vec2(width, 46.0), Layout::left_to_right(Align::Center), |ui| {
             ui.set_width(width);
             // Avatar: a tile in the player's colour with their king on it.
@@ -1263,7 +1292,7 @@ impl ChessApp {
                     // Captured enemy pieces, grouped by kind, slightly overlapping, on a pill
                     // that contrasts with their colour.
                     let groups: Vec<(usize, u32)> =
-                        (0..5).map(|i| (i, START[i].saturating_sub(count(c.flip(), i)))).filter(|g| g.1 > 0).collect();
+                        (0..5).map(|i| (i, start(i).saturating_sub(count(c.flip(), i)))).filter(|g| g.1 > 0).collect();
                     if !groups.is_empty() {
                         const SZ: f32 = 19.0;
                         const STEP: f32 = 8.0;
@@ -1333,7 +1362,9 @@ impl ChessApp {
     fn board_area(&mut self, ui: &mut Ui) {
         let avail = ui.available_size();
         let bar_h = 46.0 + 6.0;
-        let eval_w = if self.show_eval_bar { board::EVAL_BAR_WIDTH + 10.0 } else { 0.0 };
+        // Nothing is analysed during an online game, so the bar would say nothing.
+        let show_eval_bar = self.show_eval_bar && self.mode != Mode::Online;
+        let eval_w = if show_eval_bar { board::EVAL_BAR_WIDTH + 10.0 } else { 0.0 };
         let size = (avail.x - eval_w - 16.0).min(avail.y - 2.0 * bar_h - 8.0).max(160.0);
         let left = ((avail.x - size - eval_w) / 2.0).max(0.0);
 
@@ -1381,7 +1412,7 @@ impl ChessApp {
                 ),
                 None => (0.5, String::new()),
             };
-            if self.show_eval_bar {
+            if show_eval_bar {
                 board::eval_bar(ui, size, frac, &label, self.board.flipped);
                 ui.add_space(10.0);
             }
@@ -1499,8 +1530,12 @@ impl ChessApp {
                         if !online && theme::primary_button(ui, "Play again").clicked() {
                             self.new_game();
                         }
-                        let review = egui::Button::new("Review game").min_size(vec2(ui.available_width(), 36.0));
-                        if ui.add(review).on_hover_text("Accuracy, mistakes and better moves").clicked() {
+                        let review = egui::Button::new("Review game");
+                        if ui
+                            .add_sized([ui.available_width(), 36.0], review)
+                            .on_hover_text("Accuracy, mistakes and better moves")
+                            .clicked()
+                        {
                             self.review_current_game();
                         }
                     });
@@ -1523,6 +1558,7 @@ impl ChessApp {
                 self.move_list(ui);
                 self.move_nav(ui);
             });
+            self.board_options(ui);
             self.position_section(ui);
             self.about_section(ui);
             return;
@@ -1584,7 +1620,15 @@ impl ChessApp {
                 .on_hover_text("CPU cores the bot uses");
             self.engine_info(ui);
         });
+        self.board_options(ui);
+        self.position_section(ui);
+        self.about_section(ui);
+    }
+
+    fn board_options(&mut self, ui: &mut Ui) {
         egui::CollapsingHeader::new(RichText::new("Board options").color(MUTED)).default_open(false).show(ui, |ui| {
+            let themes = BoardTheme::ALL.map(|t| (t, t.label()));
+            theme::segmented(ui, &mut self.board.theme, &themes, 4);
             ui.checkbox(&mut self.show_eval_bar, "Show evaluation bar")
                 .on_hover_text("The bar beside the board showing who is better, from the bot's searches");
             ui.checkbox(&mut self.show_legal, "Show legal moves");
@@ -1597,8 +1641,6 @@ impl ChessApp {
             ui.checkbox(&mut self.board.animate, "Animate moves");
             ui.checkbox(&mut self.sounds, "Move sounds");
         });
-        self.position_section(ui);
-        self.about_section(ui);
     }
 
     /// The time-control buttons and, for Custom, its sliders.
@@ -1659,6 +1701,7 @@ impl ChessApp {
             premoves: self.premoves,
             show_legal: self.show_legal,
             animate: self.board.animate,
+            board_theme: self.board.theme,
             sounds: if self.sounds_for_run_only { self.saved_settings.sounds } else { self.sounds },
             time_control: self.time_control,
             custom_time: self.custom_time,
@@ -1910,7 +1953,13 @@ impl ChessApp {
             if ui.add_enabled(self.game.ply_count() > 0, b("Undo")).on_hover_text("Ctrl+Z").clicked() {
                 self.undo();
             }
-            if self.mode != Mode::BotVsBot
+            if self.job.as_ref().is_some_and(|j| j.purpose == Purpose::Hint) {
+                // A deep hint can take long: let the user have what it found so far.
+                let tip = "Stop searching and show the best move found so far (Space)";
+                if ui.add(b("Show hint")).on_hover_text(tip).clicked() {
+                    self.move_now();
+                }
+            } else if self.mode != Mode::BotVsBot
                 && ui.add_enabled(self.human_to_move(), b("Hint")).on_hover_text("H").clicked()
             {
                 self.request_hint();

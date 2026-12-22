@@ -267,7 +267,7 @@ impl Position {
         let us = self.side;
         let (from, to, fl) = (m.from(), m.to(), m.flags());
         let Some(moving) = self.mailbox[from as usize] else { unreachable!("make_move {m}: no piece on from-square") };
-        p.halfmove += 1;
+        p.halfmove = p.halfmove.saturating_add(1);
         if p.ep != NO_SQ {
             p.hash ^= ZOBRIST.ep[file_of(p.ep) as usize];
             p.ep = NO_SQ;
@@ -304,7 +304,7 @@ impl Position {
             p.castling = rights;
         }
         if us == Color::Black {
-            p.fullmove += 1;
+            p.fullmove = p.fullmove.saturating_add(1);
         }
         p.side = us.flip();
         p.hash ^= ZOBRIST.side;
@@ -386,6 +386,11 @@ impl Position {
         for c in Color::BOTH {
             if pos.pieces(c, PieceType::King).count_ones() != 1 {
                 return Err(format!("{} must have exactly one king", c.name()));
+            }
+        }
+        for c in Color::BOTH {
+            if pos.color_bb(c).count_ones() > 16 {
+                return Err(format!("{} has more than 16 pieces", c.name()));
             }
         }
         if pos.by_type[PieceType::Pawn.idx()] & (RANK_1 | RANK_8) != 0 {
@@ -615,5 +620,23 @@ mod tests {
     fn mirror_is_involution() {
         let p = Position::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K1R1 w Qkq - 0 1").unwrap();
         assert_eq!(p.mirrored().mirrored(), p);
+    }
+
+    #[test]
+    fn too_many_pieces_are_refused() {
+        // 264 moves: more than a move list holds, so it must never be accepted.
+        let too_many = "QQQQQQnk/Q4Q1n/Q5QQ/Q6Q/Q6Q/Q6Q/Q6Q/KQQQQQQQ w - - 0 1";
+        assert!(Position::from_fen(too_many).unwrap_err().contains("more than 16"));
+        // The most moves any reachable position has: 218, with nine queens.
+        let most = Position::from_fen("R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1").unwrap();
+        assert_eq!(crate::movegen::legal_moves(&most).len(), 218);
+    }
+
+    #[test]
+    fn huge_move_counters_do_not_overflow() {
+        let p = Position::from_fen("4k3/8/8/8/8/8/8/4K2R b - - 65535 65535").unwrap();
+        let m = crate::notation::parse_move(&p, "Kd7").unwrap();
+        let p = p.make_move(m);
+        assert_eq!((p.halfmove_clock(), p.fullmove_number()), (65535, 65535));
     }
 }

@@ -4,7 +4,6 @@ use chess_engine::{Color, Piece, PieceType};
 use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 
 use super::{ChessApp, Mode, Tab, strength_label};
-use crate::board;
 use crate::theme::{ACCENT, INK, LINE, MUTED, RAISED, SURFACE};
 
 /// Where a Home card leads.
@@ -12,6 +11,8 @@ use crate::theme::{ACCENT, INK, LINE, MUTED, RAISED, SURFACE};
 pub enum HomeLink {
     /// Back to the game in progress.
     Continue,
+    /// The last game played, when it was left unfinished.
+    Resume,
     PlayBot,
     PlayOnline,
     TwoPlayers,
@@ -41,6 +42,7 @@ impl ChessApp {
     pub fn open_link(&mut self, link: HomeLink) {
         match link {
             HomeLink::Continue => self.tab = Tab::Play,
+            HomeLink::Resume => self.resume_saved(0),
             HomeLink::PlayBot => self.play_mode(Mode::HumanVsBot),
             HomeLink::PlayOnline => self.play_mode(Mode::Online),
             HomeLink::TwoPlayers => self.play_mode(Mode::HumanVsHuman),
@@ -138,12 +140,21 @@ impl ChessApp {
                 },
             },
         ];
-        let resume = self.game_in_progress().then(|| Card {
-            link: HomeLink::Continue,
-            piece: piece(if self.human == Color::Black { Color::Black } else { Color::White }, PieceType::Knight),
+        let banner = |link, colour, detail| Card {
+            link,
+            piece: piece(colour, PieceType::Knight),
             title: "Continue your game",
-            detail: self.continue_detail(),
-        });
+            detail,
+        };
+        let resume = if self.game_in_progress() {
+            Some(banner(HomeLink::Continue, self.human, self.continue_detail()))
+        } else {
+            // Left unfinished when the app was closed.
+            self.games.first().filter(|g| g.unfinished).map(|g| {
+                let colour = if g.seen_from_black() { Color::Black } else { Color::White };
+                banner(HomeLink::Resume, colour, format!("Move {} · {} vs {}", g.moves(), g.white, g.black))
+            })
+        };
 
         let mut clicked = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -225,7 +236,8 @@ impl ChessApp {
             (r, rect.min.x + 18.0, r.max.y + 10.0)
         };
         // The piece on a board square: dark pieces on a light square, light on dark.
-        let square = if card.piece.color() == Color::Black { board::LIGHT } else { board::DARK };
+        let (light, dark) = self.board.theme.colors();
+        let square = if card.piece.color() == Color::Black { light } else { dark };
         ui.painter().rect_filled(icon_rect, 10.0, square);
         self.images.get(card.piece).clone().paint_at(ui, icon_rect.shrink(5.0));
         let p = ui.painter();

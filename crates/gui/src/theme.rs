@@ -111,12 +111,9 @@ pub fn title(ui: &mut Ui, text: &str) {
 
 /// The one main action of a card: copper, full width.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).size(16.0).strong().color(ON_ACCENT))
-            .fill(ACCENT)
-            .corner_radius(10)
-            .min_size(vec2(ui.available_width(), 40.0)),
-    )
+    let button =
+        egui::Button::new(RichText::new(text).size(16.0).strong().color(ON_ACCENT)).fill(ACCENT).corner_radius(10);
+    ui.add_sized([ui.available_width(), 40.0], button) // add_sized centres the text
 }
 
 /// A row (or rows) of mutually exclusive options in a dark well; the chosen one is copper.

@@ -10,8 +10,54 @@ use egui::{
 
 use crate::pieces::PieceImages;
 
-pub const LIGHT: Color32 = Color32::from_rgb(238, 216, 182);
-pub const DARK: Color32 = Color32::from_rgb(178, 132, 98);
+/// The board's colours.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum BoardTheme {
+    #[default]
+    Wood,
+    Green,
+    Blue,
+    Grey,
+}
+
+impl BoardTheme {
+    pub const ALL: [BoardTheme; 4] = [BoardTheme::Wood, BoardTheme::Green, BoardTheme::Blue, BoardTheme::Grey];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BoardTheme::Wood => "Wood",
+            BoardTheme::Green => "Green",
+            BoardTheme::Blue => "Blue",
+            BoardTheme::Grey => "Grey",
+        }
+    }
+
+    /// The name in the settings file.
+    pub fn key(self) -> &'static str {
+        match self {
+            BoardTheme::Wood => "wood",
+            BoardTheme::Green => "green",
+            BoardTheme::Blue => "blue",
+            BoardTheme::Grey => "grey",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.key() == key)
+    }
+
+    /// The light and dark squares.
+    pub fn colors(self) -> (Color32, Color32) {
+        let c = Color32::from_rgb;
+        match self {
+            BoardTheme::Wood => (c(238, 216, 182), c(178, 132, 98)),
+            BoardTheme::Green => (c(236, 237, 212), c(116, 148, 88)),
+            BoardTheme::Blue => (c(222, 229, 236), c(112, 142, 172)),
+            BoardTheme::Grey => (c(222, 220, 216), c(140, 136, 131)),
+        }
+    }
+}
+
 const LAST_MOVE: Color32 = Color32::from_rgba_unmultiplied_const(255, 204, 64, 100);
 const SELECTED: Color32 = Color32::from_rgba_unmultiplied_const(255, 170, 40, 150);
 const HOVER: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 50);
@@ -82,6 +128,7 @@ pub struct BoardState {
     pub flipped: bool,
     /// Screen rect of the board in the last frame (used by tests and overlays).
     pub rect: Rect,
+    pub theme: BoardTheme,
     /// Slide pieces to their new squares when a move is played.
     pub animate: bool,
     /// The position drawn last frame, to notice when a move was played.
@@ -104,6 +151,7 @@ impl Default for BoardState {
             drag_pos: None,
             flipped: false,
             rect: Rect::NOTHING,
+            theme: BoardTheme::Wood,
             animate: true,
             shown: None,
             slide: None,
@@ -334,9 +382,10 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
         let r = state.square_rect(sq);
         painter.rect_filled(r, state.corner(r), color);
     };
+    let (light_square, dark_square) = state.theme.colors();
     for sq in 0..64u8 {
         let light = (file_of(sq) + rank_of(sq)) % 2 == 1;
-        fill(sq, if light { LIGHT } else { DARK });
+        fill(sq, if light { light_square } else { dark_square });
     }
     if let Some(m) = view.last_move {
         fill(m.from(), LAST_MOVE);
@@ -368,7 +417,7 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
         let file_sq = if state.flipped { make_sq(7 - i, 7) } else { make_sq(i, 0) };
         let r = state.square_rect(file_sq);
         let light = (file_of(file_sq) + rank_of(file_sq)) % 2 == 1;
-        let c = if light { DARK } else { LIGHT };
+        let c = if light { dark_square } else { light_square };
         painter.text(
             r.max - vec2(s * 0.06, s * 0.03),
             Align2::RIGHT_BOTTOM,
@@ -379,7 +428,7 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
         let rank_sq = if state.flipped { make_sq(7, i) } else { make_sq(0, i) };
         let r = state.square_rect(rank_sq);
         let light = (file_of(rank_sq) + rank_of(rank_sq)) % 2 == 1;
-        let c = if light { DARK } else { LIGHT };
+        let c = if light { dark_square } else { light_square };
         painter.text(
             r.min + vec2(s * 0.06, s * 0.03),
             Align2::LEFT_TOP,
@@ -465,6 +514,21 @@ pub fn board_ui(ui: &mut Ui, state: &mut BoardState, view: &BoardView, size: f32
     }
 
     result
+}
+
+/// A small picture of a position, to look at only.
+pub fn mini_board(ui: &Ui, rect: Rect, pos: &Position, images: &PieceImages, theme: BoardTheme, flipped: bool) {
+    let (light, dark) = theme.colors();
+    let s = rect.width() / 8.0;
+    for sq in 0..64u8 {
+        let (f, r) = (file_of(sq), rank_of(sq));
+        let (col, row) = if flipped { (7 - f, r) } else { (f, 7 - r) };
+        let at = Rect::from_min_size(rect.min + vec2(col as f32 * s, row as f32 * s), Vec2::splat(s));
+        ui.painter().rect_filled(at, 0.0, if (f + r) % 2 == 1 { light } else { dark });
+        if let Some(p) = pos.piece_on(sq) {
+            images.get(p).paint_at(ui, at);
+        }
+    }
 }
 
 fn arrow(painter: &egui::Painter, a: Pos2, b: Pos2, s: f32, width: f32, color: Color32) {

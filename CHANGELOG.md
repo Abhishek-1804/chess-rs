@@ -9,6 +9,33 @@ that section into the new version's.
 
 ## Unreleased
 
+- **Continue unfinished games**: close the app mid-game and pick it up later from Home or the
+  Games tab, with the same side, bot strength and time on the clocks.
+- **New Games tab**: every game shows its final position, how it ended and when it was played.
+- **Easier Game Review**: the explanation of each move and the move list now come first, with the
+  totals below.
+- **Board colours**: Wood, Green, Blue or Grey, under *Board options*.
+- **Show hint** cuts a long hint search short and shows the best move found so far.
+- Online games no longer show an evaluation bar (nothing is analysed during them), and Board
+  options are there too.
+
+**Fixed:**
+
+- Undo after losing on time gives the time back, instead of losing again at once.
+- Finishing a Game Review of a game you were still playing no longer drops the moves played since.
+- Captured pieces are right in games that start from your own position.
+- Cancelling **Host game** or closing the app while offline no longer hangs for up to 15 seconds.
+- PGN files from older programs (Latin-1 letters, byte-order marks) open, and errors in a PGN name
+  the right move.
+- **Security:** a made-up position with hundreds of possible moves could crash the app, also when
+  sent by an online opponent; positions with more than 16 pieces a side are now refused. An online
+  opponent also can't fill the memory with an endless message. A library was updated for two
+  security advisories.
+
+**For scripts and AI agents:** `chess-cli games list --json` marks `unfinished` games, and those
+carry `WhiteClock` and `BlackClock` tags. `games delete` only deletes `.pgn` files. Too large
+`--hash`, `--threads` and `--time-left` values, and an empty UCI `setoption`, no longer crash.
+
 ## 0.2.0 - 2026-12-06
 
 - **Home screen**: the app opens with one big link each to play the bot, play a friend online,

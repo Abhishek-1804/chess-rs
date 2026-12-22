@@ -84,7 +84,7 @@ start it with `--no-update-check`, or set the environment variable `CHESS_RS_NO_
 ### Where your games are kept
 
 Every game is saved automatically as a small text file (PGN, a few KB each). Apart from those,
-chess-rs keeps only your preferences (board options and clock), in a small `settings.json` next to
+chess-rs keeps only your preferences (board options, colours and clock), in a small `settings.json` next to
 the games folder:
 
 | System | Saved games |
@@ -130,14 +130,17 @@ nothing once the folder is gone.
 | 🗑 | Uninstall button | ✅ |
 | 🐣 | Easier bots for beginners (below 1300) | Planned |
 | 🔁 | Rematch after an online game | Planned |
-| 🎨 | Board themes and piece sets | Planned |
+| ⏯ | Continue an unfinished game after closing the app | ✅ |
+| 🎨 | Board colours: wood, green, blue, grey | ✅ |
+| 🧩 | Piece sets | Planned |
 | 🧪 | Free analysis board with a live evaluation bar | Planned |
 
 ## Playing
 
 The app opens on **Home**: one big link each to play the bot, play a friend online, play two
 players on one computer, watch the bot, review a game or open your saved games, plus
-**Continue your game** when one is in progress. Start-up options such as `--mode` open the
+**Continue your game** when one is in progress, or when you closed the app before finishing the
+last one. Start-up options such as `--mode` open the
 board directly.
 
 The board sits between two player bars: each shows who plays that side (with the bot's
@@ -174,7 +177,10 @@ game ends, a card offers **Play again** or **Review game**.
   about 20, use **Move now** to cut a long think short. *Engine details* shows the bot's search
   and a *threads* slider (all CPU cores by default).
 - **While the bot thinks**, the side panel shows how many positions it has searched, and how fast.
-- **Other controls**: Undo, Hint (shows a blue arrow), Flip board, Resign, move list with history review,
+- **Board colours**: Wood, Green, Blue or Grey, under *Board options*.
+- **Saved games**: the *Games* tab shows every game with its final position. **Continue** carries on
+  with one you left unfinished (same side, strength and time on the clocks); **Review** analyses it.
+- **Other controls**: Undo, Hint (shows a blue arrow; **Show hint** cuts a long think short), Flip board, Resign, move list with history review,
   Copy FEN/PGN, Load FEN.
 
 | Shortcut | Action |
@@ -336,7 +342,7 @@ chess-cli uninstall --keep-games --yes
 ### Saved games: `games`
 
 ```sh
-chess-cli games list                 # every saved game, newest first, numbered
+chess-cli games list                 # every saved game, newest first, numbered (--json marks unfinished ones)
 chess-cli games show 1               # game 1 as PGN (--json adds its full state)
 chess-cli games delete 1 --yes       # delete it (--yes is required)
 ```
@@ -396,7 +402,7 @@ Moves (evaluation after the move, from White's side):
 | `--game <N>` | Only review game N of a multi-game file (counting from 1) | all games |
 | `--format text\|pgn` | `text`: the report above. `pgn`: the game with the review embedded | text |
 | `--out <FILE>` | Also write the annotated PGN to a file | none |
-| `--threads <N>` | Search threads. `1` gives exactly reproducible results | all cores |
+| `--threads <N>` | Search threads (at most 256). `1` gives exactly reproducible results | all cores |
 | `--hash <MB>` | Transposition table size | 256 |
 
 The annotated PGN stores the review in standard form: `[%eval]` comments after every move,
@@ -601,7 +607,7 @@ Two crates in one Cargo workspace:
 - The engine runs on its own thread. The UI sends search jobs over a channel, and each job carries
   its own cancellation flag, so the window never blocks.
 - Online play runs on a networking thread of its own. The two apps exchange one line of text per
-  event (`MOVE 4 g1f3`, `RESIGN`, `DRAW?`, …), and each app checks every incoming move against
+  event (`MOVE 4 g1f3`, `RESIGN`, `DRAW?`, …; at most 512 bytes), and each app checks every incoming move against
   its own board, so a buggy or modified opponent can't put an illegal move on your board.
 - Pieces are original vector art (SVG), rasterised by resvg at the exact display size.
 

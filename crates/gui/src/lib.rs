@@ -20,6 +20,10 @@ pub use app::{AppConfig, ChessApp, HomeLink, Mode, SidePick, Tab};
 
 use std::path::PathBuf;
 
+/// Most search threads, and most memory for the engine's table (MiB), that can be asked for.
+pub const MAX_THREADS: usize = 256;
+pub const MAX_HASH_MB: usize = 65_536;
+
 /// Environment variable that puts the `games/` folder under a folder of your choice.
 /// The project's `mise.toml` sets it to the project folder, so development runs keep
 /// their games next to the code.

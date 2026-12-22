@@ -7,7 +7,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chess_engine::pgn::{PgnGame, parse_one};
+use chess_engine::Position;
+use chess_engine::pgn::{PgnGame, decode, parse_one};
+
+use crate::app::Mode;
 
 /// Summary of a saved game for the games list.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,11 +25,20 @@ pub struct SavedGame {
     pub plies: usize,
     /// (white, black) accuracy if the game has been reviewed.
     pub accuracy: Option<(String, String)>,
+    /// Stopped before it ended, on this computer: it can be continued.
+    pub unfinished: bool,
+    /// The last position.
+    pub position: Position,
 }
 
 impl SavedGame {
     pub fn moves(&self) -> usize {
         self.plies.div_ceil(2)
+    }
+
+    /// The person at this computer played Black.
+    pub fn seen_from_black(&self) -> bool {
+        (self.white == "chess-rs" && self.black == "Human") || (self.white == "Opponent" && self.black == "You")
     }
 }
 
@@ -77,8 +89,8 @@ impl GameLibrary {
     }
 
     pub fn load(&self, path: &Path) -> Result<PgnGame, String> {
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        parse_one(&text)
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        parse_one(&decode(bytes))
     }
 
     pub fn delete(&self, path: &Path) -> io::Result<()> {
@@ -111,6 +123,10 @@ impl GameLibrary {
                     termination: pgn.tag("Termination").unwrap_or("").to_string(),
                     plies: pgn.moves.len(),
                     accuracy,
+                    unfinished: pgn.result == "*"
+                        && !pgn.moves.is_empty()
+                        && pgn.tag("Mode").and_then(Mode::from_label).is_some_and(|m| m != Mode::Online),
+                    position: pgn.moves.iter().fold(pgn.start, |p, &m| p.make_move(m)),
                     path,
                 })
             })

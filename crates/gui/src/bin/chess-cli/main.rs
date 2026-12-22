@@ -16,7 +16,7 @@ use std::time::Instant;
 use chess_engine::analysis::{GameReview, MoveClass, analyze, annotate};
 use chess_engine::movegen::{perft_divide, perft_parallel};
 use chess_engine::notation::{line_to_san, to_san};
-use chess_engine::pgn::{PgnGame, parse_pgn};
+use chess_engine::pgn::{PgnGame, decode, parse_pgn};
 use chess_engine::search::{Pruning, mate_in};
 use chess_engine::strength::estimated_elo;
 use chess_engine::types::sq_name;
@@ -25,9 +25,9 @@ use chess_engine::{
     openings, parse_move,
 };
 use chess_rs::clock::{self, TimeControl};
-use chess_rs::default_games_dir;
 use chess_rs::library::GameLibrary;
 use chess_rs::uninstall::{self, DataFiles};
+use chess_rs::{MAX_HASH_MB, MAX_THREADS, default_games_dir};
 use json::Json;
 
 const USAGE: &str = "\
@@ -202,8 +202,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--clock" => o.clock = Some(TimeControl::parse(&val("--clock")?).map_err(|e| format!("--clock: {e}"))?),
             "--time-left" => {
                 let t: f64 = val("--time-left")?.parse().map_err(|_| "--time-left must be a number of seconds")?;
-                if !(t > 0.0 && t.is_finite()) {
-                    return Err("--time-left must be more than 0 seconds".into());
+                if !(t > 0.0 && t <= 86_400.0) {
+                    return Err("--time-left must be more than 0 and at most 86400 seconds".into());
                 }
                 o.time_left = Some(t);
             }
@@ -219,9 +219,17 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             }
             "--elo" => o.elo = Some(val("--elo")?.parse().map_err(|_| "--elo must be a number")?),
             "--threads" | "-t" => {
-                o.threads = val("--threads")?.parse::<usize>().map_err(|_| "--threads must be a number")?.max(1)
+                o.threads = val("--threads")?.parse::<usize>().map_err(|_| "--threads must be a number")?.max(1);
+                if o.threads > MAX_THREADS {
+                    return Err(format!("--threads can be at most {MAX_THREADS}"));
+                }
             }
-            "--hash" => o.hash = val("--hash")?.parse().map_err(|_| "--hash must be a number (MB)")?,
+            "--hash" => {
+                o.hash = val("--hash")?.parse().map_err(|_| "--hash must be a number (MB)")?;
+                if o.hash > MAX_HASH_MB {
+                    return Err(format!("--hash can be at most {MAX_HASH_MB} (MB)"));
+                }
+            }
             "--game" => {
                 let n: usize = val("--game")?.parse().map_err(|_| "--game must be a number")?;
                 if n == 0 {
@@ -264,11 +272,11 @@ fn parse(args: &[String]) -> Result<Opts, String> {
 
 fn read_input(path: &str) -> Result<String, String> {
     if path == "-" {
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s).map_err(|e| format!("reading stdin: {e}"))?;
-        Ok(s)
+        let mut bytes = Vec::new();
+        std::io::stdin().read_to_end(&mut bytes).map_err(|e| format!("reading stdin: {e}"))?;
+        Ok(decode(bytes))
     } else {
-        std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+        std::fs::read(path).map(decode).map_err(|e| format!("{path}: {e}"))
     }
 }
 
@@ -744,6 +752,7 @@ fn cmd_games(opts: &Opts) -> Result<String, String> {
                                 ("result", g.result.as_str().into()),
                                 ("termination", g.termination.as_str().into()),
                                 ("moves", g.moves().into()),
+                                ("unfinished", g.unfinished.into()),
                                 (
                                     "accuracy",
                                     Json::opt(g.accuracy.as_ref(), |(w, b)| {
@@ -790,6 +799,9 @@ fn cmd_games(opts: &Opts) -> Result<String, String> {
         }
         Some("delete") => {
             let path = pick(opts.positional.get(1))?;
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pgn")) {
+                return Err(format!("{} is not a saved game (a .pgn file)", path.display()));
+            }
             if !opts.yes {
                 return Err(format!("this deletes {}; add --yes to confirm", path.display()));
             }
@@ -868,7 +880,11 @@ fn cmd_uninstall(opts: &Opts) -> Result<String, String> {
             if !r.after_exit.is_empty() {
                 s += "The program itself is deleted a moment after this command ends.\n";
             }
-            s += "chess-rs is uninstalled.";
+            s += if r.failed.is_empty() {
+                "chess-rs is uninstalled."
+            } else {
+                "Some files are still there (see above)."
+            };
         }
     }
     Ok(s)
@@ -885,6 +901,8 @@ fn tags_json(pgn: &PgnGame) -> Json {
         "Result",
         "Termination",
         "TimeControl",
+        "WhiteClock",
+        "BlackClock",
         "WhiteAccuracy",
         "BlackAccuracy",
         "FEN",

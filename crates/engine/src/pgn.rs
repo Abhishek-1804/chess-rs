@@ -189,6 +189,16 @@ pub fn parse_pgn(text: &str) -> Result<Vec<PgnGame>, String> {
     Ok(games)
 }
 
+/// The text of a PGN file: UTF-8, or Latin-1 as older files (and the PGN
+/// standard) use, without a byte-order mark.
+pub fn decode(bytes: Vec<u8>) -> String {
+    let text = String::from_utf8(bytes).unwrap_or_else(|e| e.as_bytes().iter().map(|&b| b as char).collect());
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    }
+}
+
 /// Parse exactly one game (the first in the text).
 pub fn parse_one(text: &str) -> Result<PgnGame, String> {
     parse_pgn(text)?.into_iter().next().ok_or_else(|| "no game found".to_string())
@@ -406,12 +416,8 @@ impl Parser {
                     }
                     let core = san.trim_end_matches(['!', '?']);
                     let nag = suffix_nag(&san[core.len()..]);
-                    let m = parse_move(&pos, core).map_err(|e| {
-                        self.err(format!(
-                            "move {} ({core}): {e}",
-                            game.moves.len() / 2 + pos.fullmove_number() as usize
-                        ))
-                    })?;
+                    let m = parse_move(&pos, core)
+                        .map_err(|e| self.err(format!("move {} ({core}): {e}", pos.fullmove_number())))?;
                     pos = pos.make_move(m);
                     game.moves.push(m);
                     game.comments.push(String::new());
@@ -584,5 +590,15 @@ mod tests {
         assert_eq!(utc_from_unix(951_782_400), ("2000.02.29".into(), "00:00:00".into())); // leap day
         assert_eq!(utc_from_unix(1_700_000_000), ("2023.11.14".into(), "22:13:20".into()));
         assert_eq!(utc_from_unix(4_102_444_799), ("2099.12.31".into(), "23:59:59".into()));
+    }
+
+    #[test]
+    fn older_encodings_and_error_positions() {
+        let latin = decode(b"[White \"Andr\xe9\"]\n\n1. e4 *\n".to_vec());
+        assert_eq!(parse_one(&latin).unwrap().tag("White"), Some("Andr\u{e9}"));
+        let bom = decode("\u{feff}1. e4 e5 *".as_bytes().to_vec());
+        assert_eq!(parse_one(&bom).unwrap().moves.len(), 2);
+        let err = parse_one("1. e4 e5 2. Nf3 Nc6 3. Qh9 *").unwrap_err();
+        assert!(err.contains("move 3 (Qh9)"), "{err}");
     }
 }

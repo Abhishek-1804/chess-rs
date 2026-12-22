@@ -1,5 +1,5 @@
 # Checks every push and pull request: formatting, lint, the full test suite on Linux,
-# and that the app still compiles on Windows and macOS.
+# and lint plus the engine, library and command-line tests on Windows and macOS.
 name: CI
 
 on:
@@ -39,14 +39,29 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
       - run: cargo test --release --workspace --locked
+      # What the app looks like, drawn by the GUI tests.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-screenshots
+          path: target/tmp/ui-screenshots
+          if-no-files-found: ignore
+          retention-days: 14
 
   check:
-    name: Compiles on ${{ matrix.os }}
+    name: Lint, tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          # Portable, as above: the build cache is shared between different CPUs.
+          - os: windows-latest
+            rustflags: -C target-cpu=x86-64-v2
+          - os: macos-latest # Apple Silicon
+            rustflags: -C target-cpu=apple-m1
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (version pinned in mise.toml)
@@ -57,3 +72,6 @@ jobs:
           rustup default "$v"
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
+      # The GUI tests need a graphics driver, so they run on Linux only.
+      - run: cargo test --release --locked -p chess-engine
+      - run: cargo test --release --locked -p chess-rs --lib --test cli
